@@ -42,14 +42,14 @@ jobs:
           fi
 
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
       - name: Accept Android SDK licenses
         shell: bash
         run: |
           set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" --licenses
 
       - name: Install Android SDK packages
         run: |
@@ -65,7 +65,6 @@ jobs:
 
           if [ ! -f "$ZIP" ]; then
             echo "ERROR: ZIP file not found"
-            ls -la
             exit 1
           fi
 
@@ -85,7 +84,6 @@ jobs:
           PROJECT_DIR=$(dirname "$SETTINGS")
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
           echo "Project found: $PROJECT_DIR"
 
       - name: Setup Gradle 8.9
@@ -94,19 +92,37 @@ jobs:
           gradle-version: '8.9'
 
       - name: Configure project
+        shell: bash
         run: |
           echo "sdk.dir=$ANDROID_HOME" \
             > "$PROJECT_DIR/local.properties"
 
+      - name: Fix AndroidX configuration
+        shell: bash
+        run: |
+          FILE="$PROJECT_DIR/gradle.properties"
+
+          touch "$FILE"
+
+          sed -i '/^[[:space:]]*android\.useAndroidX[[:space:]]*=/d' "$FILE"
+
+          printf '\nandroid.useAndroidX=true\n' >> "$FILE"
+
+          echo "AndroidX configuration enabled"
+          cat "$FILE"
+
       - name: Build Android APK
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
 
           gradle clean assembleDebug \
+            -Pandroid.useAndroidX=true \
             --no-daemon \
             --stacktrace
 
       - name: Prepare APK
+        shell: bash
         run: |
           mkdir -p output
 
