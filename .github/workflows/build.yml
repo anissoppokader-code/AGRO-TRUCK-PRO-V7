@@ -1,5 +1,5 @@
 
-name: AGRO TRUCK PRO V10 APK Builder
+name: AGRO TRUCK PRO V11 APK Builder
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
     branches:
       - main
     paths:
-      - '3123.zip'
+      - '3124.zip'
       - '.github/workflows/**'
 
 permissions:
@@ -22,14 +22,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify V10 ZIP package
+      - name: Verify V11 ZIP package
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="3123.zip"
+          ZIP_FILE="3124.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: 3123.zip not found"
+            echo "ERROR: 3124.zip not found"
             exit 1
           fi
 
@@ -71,7 +71,7 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-      - name: Extract AGRO TRUCK PRO V10
+      - name: Extract AGRO TRUCK PRO V11
         shell: bash
         run: |
           set -euo pipefail
@@ -79,7 +79,7 @@ jobs:
           rm -rf extracted
           mkdir -p extracted
 
-          unzip -q "3123.zip" -d extracted
+          unzip -q "3124.zip" -d extracted
 
           SETTINGS_FILE="$(find extracted -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
 
@@ -112,7 +112,7 @@ jobs:
           java -version
           gradle --version
 
-      - name: Build AGRO TRUCK PRO V10 APK
+      - name: Build AGRO TRUCK PRO V11 APK
         shell: bash
         run: |
           set -euo pipefail
@@ -140,24 +140,24 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
 
           cp "$APK_FILE" \
-            "$GITHUB_WORKSPACE/artifacts/AGRO-TRUCK-PRO-V10-debug.apk"
+            "$GITHUB_WORKSPACE/artifacts/AGRO-TRUCK-PRO-V11-debug.apk"
 
       - name: Verify APK integrity
         shell: bash
         run: |
           set -euo pipefail
 
-          APK="artifacts/AGRO-TRUCK-PRO-V10-debug.apk"
+          APK="artifacts/AGRO-TRUCK-PRO-V11-debug.apk"
 
           test -s "$APK"
           unzip -t "$APK"
 
           sha256sum "$APK" > artifacts/SHA256.txt
 
-      - name: Upload AGRO TRUCK PRO V10 APK
+      - name: Upload AGRO TRUCK PRO V11 APK
         uses: actions/upload-artifact@v4
         with:
-          name: AGRO-TRUCK-PRO-V10-debug
+          name: AGRO-TRUCK-PRO-V11-debug
           path: artifacts/
           if-no-files-found: error
           retention-days: 30
@@ -165,9 +165,9 @@ jobs:
       - name: Build summary
         shell: bash
         run: |
-          echo "## AGRO TRUCK PRO V10" >> "$GITHUB_STEP_SUMMARY"
+          echo "## AGRO TRUCK PRO V11" >> "$GITHUB_STEP_SUMMARY"
           echo "APK build completed successfully." >> "$GITHUB_STEP_SUMMARY"
-          echo "Source package: 3123.zip" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source package: 3124.zip" >> "$GITHUB_STEP_SUMMARY"
           echo "Java: 17" >> "$GITHUB_STEP_SUMMARY"
           echo "Gradle: 8.9" >> "$GITHUB_STEP_SUMMARY"
           echo "Android SDK: 35" >> "$GITHUB_STEP_SUMMARY"
