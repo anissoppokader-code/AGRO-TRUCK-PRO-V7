@@ -1,5 +1,4 @@
-
-name: AGRO TRUCK PRO V11 APK Builder
+name: AGRO TRUCK PRO V12 APK Builder
 
 on:
   workflow_dispatch:
@@ -7,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - '3124.zip'
+      - '3125.zip'
       - '.github/workflows/**'
 
 permissions:
@@ -15,6 +14,7 @@ permissions:
 
 jobs:
   build:
+    name: Build AGRO TRUCK PRO V12
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -22,17 +22,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify V11 ZIP package
+      - name: Verify V12 ZIP package
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="3124.zip"
-
+          ZIP_FILE="3125.zip"
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: 3124.zip not found"
+            echo "ERROR: 3125.zip not found"
             exit 1
           fi
-
           ls -lh "$ZIP_FILE"
           unzip -t "$ZIP_FILE"
 
@@ -51,9 +49,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
 
           if [ -z "$SDKMANAGER" ]; then
@@ -71,15 +67,17 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-      - name: Extract AGRO TRUCK PRO V11
+      - name: Extract AGRO TRUCK PRO V12
         shell: bash
         run: |
           set -euo pipefail
 
+          ZIP_FILE="3125.zip"
+
           rm -rf extracted
           mkdir -p extracted
 
-          unzip -q "3124.zip" -d extracted
+          unzip -q "$ZIP_FILE" -d extracted
 
           SETTINGS_FILE="$(find extracted -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
 
@@ -99,26 +97,46 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project directory: $PROJECT_DIR"
 
+          ls -la "$PROJECT_DIR"
+
       - name: Configure Android SDK
         shell: bash
         run: |
           set -euo pipefail
+
           cd "$PROJECT_DIR"
+
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+
+          echo "Android SDK configuration completed"
 
       - name: Verify build environment
         shell: bash
         run: |
+          set -euo pipefail
+
           java -version
           gradle --version
 
-      - name: Build AGRO TRUCK PRO V11 APK
+          cd "$PROJECT_DIR"
+
+          gradle --no-daemon projects
+
+      - name: Clean previous build
         shell: bash
         run: |
           set -euo pipefail
+
           cd "$PROJECT_DIR"
 
           gradle --no-daemon clean
+
+      - name: Build AGRO TRUCK PRO V12 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
 
           gradle \
             --no-daemon \
@@ -134,30 +152,45 @@ jobs:
 
           if [ -z "$APK_FILE" ]; then
             echo "ERROR: APK file not found"
+
+            find "$PROJECT_DIR/app/build/outputs" \
+              -maxdepth 6 \
+              -type f \
+              -print || true
+
             exit 1
           fi
 
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
 
-          cp "$APK_FILE" \
-            "$GITHUB_WORKSPACE/artifacts/AGRO-TRUCK-PRO-V11-debug.apk"
+          OUTPUT_APK="$GITHUB_WORKSPACE/artifacts/AGRO-TRUCK-PRO-V12-debug.apk"
 
-      - name: Verify APK integrity
+          cp "$APK_FILE" "$OUTPUT_APK"
+
+          echo "Original APK: $APK_FILE"
+          echo "Final APK: $OUTPUT_APK"
+
+          ls -lh "$OUTPUT_APK"
+
+      - name: Verify generated APK
         shell: bash
         run: |
           set -euo pipefail
 
-          APK="artifacts/AGRO-TRUCK-PRO-V11-debug.apk"
+          APK="artifacts/AGRO-TRUCK-PRO-V12-debug.apk"
 
           test -s "$APK"
+
           unzip -t "$APK"
 
           sha256sum "$APK" > artifacts/SHA256.txt
 
-      - name: Upload AGRO TRUCK PRO V11 APK
+          echo "APK integrity check completed"
+
+      - name: Upload AGRO TRUCK PRO V12 APK
         uses: actions/upload-artifact@v4
         with:
-          name: AGRO-TRUCK-PRO-V11-debug
+          name: AGRO-TRUCK-PRO-V12-debug
           path: artifacts/
           if-no-files-found: error
           retention-days: 30
@@ -165,10 +198,10 @@ jobs:
       - name: Build summary
         shell: bash
         run: |
-          echo "## AGRO TRUCK PRO V11" >> "$GITHUB_STEP_SUMMARY"
+          echo "## AGRO TRUCK PRO V12" >> "$GITHUB_STEP_SUMMARY"
           echo "APK build completed successfully." >> "$GITHUB_STEP_SUMMARY"
-          echo "Source package: 3124.zip" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source package: 3125.zip" >> "$GITHUB_STEP_SUMMARY"
           echo "Java: 17" >> "$GITHUB_STEP_SUMMARY"
           echo "Gradle: 8.9" >> "$GITHUB_STEP_SUMMARY"
           echo "Android SDK: 35" >> "$GITHUB_STEP_SUMMARY"
-          echo "Download APK from Artifacts." >> "$GITHUB_STEP_SUMMARY"
+          echo "Download the APK from Artifacts." >> "$GITHUB_STEP_SUMMARY"
