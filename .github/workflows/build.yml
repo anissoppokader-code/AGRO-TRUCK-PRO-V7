@@ -1,23 +1,43 @@
 
-name: AGRO TRUCK PRO V7 APK Builder
+name: AGRO TRUCK PRO V8 APK Builder
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+    paths:
+      - '3121.zip'
+      - '.github/workflows/**'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    name: Build AGRO TRUCK PRO V8
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify V8 package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="3121.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: 3121.zip not found"
+            exit 1
+          fi
+
+          echo "Selected package: $ZIP_FILE"
+          ls -lh "$ZIP_FILE"
+          unzip -t "$ZIP_FILE"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -25,121 +45,174 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK
-        shell: bash
-        run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-
-          SDKMANAGER=$(find "$SDK/cmdline-tools" \
-            -type f -name sdkmanager | sort -V | tail -1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "SDK Manager not found"
-            exit 1
-          fi
-
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
-          set +o pipefail
-          yes | "$SDKMANAGER" \
-            --sdk_root="$ANDROID_HOME" --licenses
-
-      - name: Install Android SDK packages
-        run: |
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Extract project ZIP
-        shell: bash
-        run: |
-          ZIP="AGRO-TRUCK-PRO-V7.zip"
-
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: ZIP file not found"
-            exit 1
-          fi
-
-          mkdir -p extracted
-          unzip -o "$ZIP" -d extracted
-
-          SETTINGS=$(find extracted -type f \
-            \( -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \) \
-            -print -quit)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: Gradle project not found"
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS")
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project found: $PROJECT_DIR"
-
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Configure project
+      - name: Install Android SDK packages
         shell: bash
         run: |
-          echo "sdk.dir=$ANDROID_HOME" \
-            > "$PROJECT_DIR/local.properties"
+          set -euo pipefail
 
-      - name: Fix AndroidX configuration
-        shell: bash
-        run: |
-          FILE="$PROJECT_DIR/gradle.properties"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 
-          touch "$FILE"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
 
-          sed -i '/^[[:space:]]*android\.useAndroidX[[:space:]]*=/d' "$FILE"
-
-          printf '\nandroid.useAndroidX=true\n' >> "$FILE"
-
-          echo "AndroidX configuration enabled"
-          cat "$FILE"
-
-      - name: Build Android APK
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-
-          gradle clean assembleDebug \
-            -Pandroid.useAndroidX=true \
-            --no-daemon \
-            --stacktrace
-
-      - name: Prepare APK
-        shell: bash
-        run: |
-          mkdir -p output
-
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -name "*.apk" -print -quit)
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK not found"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
             exit 1
           fi
 
-          cp "$APK" output/AGRO-TRUCK-PRO-V7.apk
+          echo "Android SDK: $SDK_ROOT"
+          echo "SDK Manager: $SDKMANAGER"
 
-      - name: Upload APK
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Extract AGRO TRUCK PRO V8
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="3121.zip"
+
+          rm -rf extracted
+          mkdir -p extracted
+
+          unzip -q "$ZIP_FILE" -d extracted
+
+          SETTINGS_FILE="$(find extracted -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: Gradle settings file not found"
+            find extracted -maxdepth 4 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR="$(realpath "$(dirname "$SETTINGS_FILE")")"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] && [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: Android app module not found"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
+
+          ls -la "$PROJECT_DIR"
+
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+
+          echo "Android SDK configuration completed"
+
+      - name: Verify build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          java -version
+          gradle --version
+
+          cd "$PROJECT_DIR"
+
+          gradle --no-daemon projects
+
+      - name: Clean previous build
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          gradle --no-daemon clean
+
+      - name: Build AGRO TRUCK PRO V8 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            :app:assembleDebug
+
+      - name: Locate generated APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK_FILE="$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' -print -quit)"
+
+          if [ -z "$APK_FILE" ]; then
+            echo "ERROR: APK file not found"
+
+            find "$PROJECT_DIR/app/build/outputs" \
+              -maxdepth 6 \
+              -type f \
+              -print || true
+
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+
+          OUTPUT_APK="$GITHUB_WORKSPACE/artifacts/AGRO-TRUCK-PRO-V8-debug.apk"
+
+          cp "$APK_FILE" "$OUTPUT_APK"
+
+          echo "APK successfully located"
+          echo "Original APK: $APK_FILE"
+          echo "Final APK: $OUTPUT_APK"
+
+          ls -lh "$OUTPUT_APK"
+
+      - name: Verify generated APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="artifacts/AGRO-TRUCK-PRO-V8-debug.apk"
+
+          test -s "$APK"
+
+          unzip -t "$APK"
+
+          sha256sum "$APK" > artifacts/SHA256.txt
+
+          echo "APK integrity check completed"
+
+      - name: Upload AGRO TRUCK PRO V8 APK
         uses: actions/upload-artifact@v4
         with:
-          name: AGRO-TRUCK-PRO-V7-APK
-          path: output/AGRO-TRUCK-PRO-V7.apk
+          name: AGRO-TRUCK-PRO-V8-debug
+          path: artifacts/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Build summary
+        shell: bash
+        run: |
+          echo "## AGRO TRUCK PRO V8" >> "$GITHUB_STEP_SUMMARY"
+          echo "APK build completed successfully." >> "$GITHUB_STEP_SUMMARY"
+          echo "Source package: 3121.zip" >> "$GITHUB_STEP_SUMMARY"
+          echo "Java: 17" >> "$GITHUB_STEP_SUMMARY"
+          echo "Gradle: 8.9" >> "$GITHUB_STEP_SUMMARY"
+          echo "Android SDK: 35" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download the APK from Artifacts." >> "$GITHUB_STEP_SUMMARY"
