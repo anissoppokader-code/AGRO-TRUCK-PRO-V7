@@ -1,0 +1,872 @@
+AGRO TRUCK PRO V7 — FULL SOURCE
+Generated from the corrected project package.
+
+
+==========================================================================================
+FILE: .github/workflows/android-build.yml
+==========================================================================================
+name: AGRO TRUCK PRO V7 - Android Build
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '**.kt'
+      - '**.kts'
+      - 'app/src/**'
+      - 'app/google-services.json'
+      - '.github/workflows/android-build.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AGRO-TRUCK-PRO-V7-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+
+==========================================================================================
+FILE: .gitignore
+==========================================================================================
+.gradle/
+.idea/
+local.properties
+**/build/
+*.iml
+.DS_Store
+
+
+==========================================================================================
+FILE: README.md
+==========================================================================================
+# AGRO TRUCK PRO V7 — Precision Live Fleet Tracking
+
+Android application for a two-phone workflow:
+- **Driver phone:** selects the trip and sends its own GPS fixes while the foreground tracking service is running.
+- **Manager phone:** receives the driver's points from Firebase, displays the accepted route, can take a one-time local location fix, calculates straight-line distance, and opens a Google Maps driving route.
+
+## Important compatibility changes
+
+- Keeps the existing Firebase project `agro-truck-fleet`, Realtime Database URL and database root `fleet_v4`.
+- New Firebase writes are native Realtime Database objects, not JSON strings.
+- The sync reader accepts both old JSON-string records and native object records.
+- Existing `trucks` and `trips` rows are read from the existing `fleet_v4` paths.
+- Local legacy `points` are copied to `points_v5` without deleting the original local `points` collection.
+- Remote legacy `fleet_v4/points` rows with a `trip` field are copied into the local V5 route collection.
+- Images remain local to each phone; they are not uploaded to Firebase.
+
+## Firebase account and security
+
+The app currently permits only the configured owner UID in `Cloud.kt`. Both phones must sign in to the same authorized Firebase account in this owner-only configuration. Do not put an email password in source code or commit it to GitHub. If you later want separate driver and manager accounts, Firebase rules and authorization must be redesigned before use.
+
+The Firebase Realtime Database rules must allow authenticated reads/writes only for the authorized UID. A sample restrictive rules file is included as `database.rules.example.json`; review it before publishing in Firebase Console. Do not use public read/write rules.
+
+## GPS behavior and limitations
+
+- The driver phone is the only phone that starts `TrackingService` and publishes driver coordinates.
+- Switching a phone to manager mode stops its local tracking service.
+- The driver sends a heartbeat and the last accepted fix timestamp separately. The manager can distinguish a recent heartbeat from an old GPS fix.
+- GPS fixes with reported accuracy worse than 50 m, stale fixes, duplicates and implausible jumps are rejected. A movement threshold reduces jitter, but very slow movement can be omitted. GPS accuracy varies with device, weather, buildings and satellite visibility; this is not survey-grade tracking.
+- The green route is drawn from accepted, timestamped driver points. It is not a road-snapped route. Google Maps computes the driving route and road distance after opening the route link.
+- The manager's one-time location is local to that phone; it is not sent as the truck's location.
+- Continuous tracking requires internet on the driver phone, GPS enabled, location permission and the persistent foreground-service notification. Android may restrict background execution or location access depending on device battery settings.
+
+## Build with GitHub Actions (phone-friendly)
+
+1. Upload the **contents** of this project folder to the root of your GitHub repository (not the parent folder `fleetpkg`).
+2. Commit the files to `main` or `master`.
+3. Open the repository's **Actions** tab.
+4. Select **AGRO TRUCK PRO V7 - Android Build** and wait for the green successful run.
+5. Open the completed run and download the artifact named `AGRO-TRUCK-PRO-V7-debug-apk`.
+6. Extract the artifact and install `app-debug.apk` on both phones.
+
+You can also run the workflow manually from Actions → workflow → Run workflow. The workflow installs Gradle 8.9, Java 17 and Android SDK 35; a local Gradle Wrapper is not required for this workflow.
+
+## Local build
+
+Requires Java 17, Gradle 8.9 and Android SDK platform/build-tools 35:
+
+```bash
+gradle --no-daemon :app:assembleDebug
+```
+
+APK output: `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Test checklist
+
+1. Sign in on both phones with the authorized account.
+2. On the moving phone, choose **السائق**, open the same trip, grant precise location and start GPS sending.
+3. On the stationary phone, choose **المراقبة**, open the same trip and wait for Firebase updates.
+4. Confirm that the driver's coordinates and timestamps change as the driver moves.
+5. Turn GPS off on the driver phone: the manager should show the last known position as stale / sending stopped, not as a fresh live position.
+6. Take a one-time location fix on the manager phone and compare the straight-line distance; open the Google Maps driving route if needed.
+7. Test with a backup of the Firebase data first. Never use the “رفع السجلات المحلية القديمة” action until you have confirmed the records on the source phone.
+
+## Package identity
+
+- Application ID: `com.agrotruck.fleet`
+- Version: `7.0.0` (versionCode 7)
+- Firebase project: `agro-truck-fleet`
+- Database root: `fleet_v4`
+
+
+==========================================================================================
+FILE: app/build.gradle.kts
+==========================================================================================
+plugins {
+ id("com.google.gms.google-services")
+ id("com.android.application")
+ id("org.jetbrains.kotlin.android")
+ id("org.jetbrains.kotlin.plugin.compose")
+}
+android {
+ namespace = "com.agrotruck.fleet"
+ compileSdk = 35
+ defaultConfig { applicationId = "com.agrotruck.fleet"; minSdk = 26; targetSdk = 35; versionCode = 7; versionName = "7.0.0" }
+ buildFeatures { compose = true }
+ compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+ kotlinOptions { jvmTarget = "17" }
+}
+dependencies {
+ implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+ implementation("com.google.firebase:firebase-auth")
+ implementation("com.google.firebase:firebase-database")
+ implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+ implementation("androidx.activity:activity-compose:1.10.0")
+ implementation("androidx.compose.ui:ui")
+ implementation("androidx.compose.material3:material3")
+ implementation("androidx.compose.material:material-icons-extended")
+ implementation("com.google.android.gms:play-services-location:21.3.0")
+ implementation("org.osmdroid:osmdroid-android:6.1.20")
+}
+
+
+==========================================================================================
+FILE: app/google-services.json
+==========================================================================================
+{
+  "project_info": {
+    "project_number": "604843831725",
+    "firebase_url": "https://agro-truck-fleet-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "agro-truck-fleet",
+    "storage_bucket": "agro-truck-fleet.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:604843831725:android:2a86c7d2f1b61720033124",
+        "android_client_info": {
+          "package_name": "com.agrotruck.fleet"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBzkx9oHOljZLgXGIZFhCWZohtmNZBldss"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:604843831725:android:b5b4bdc487f267a6033124",
+        "android_client_info": {
+          "package_name": "dz.agrotruckpro"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBzkx9oHOljZLgXGIZFhCWZohtmNZBldss"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
+
+==========================================================================================
+FILE: app/src/main/AndroidManifest.xml
+==========================================================================================
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+ <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+ <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <application android:allowBackup="false" android:label="AGRO TRUCK PRO Fleet" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+  <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <service android:name=".TrackingService" android:exported="false" android:foregroundServiceType="location"/>
+ </application>
+</manifest>
+
+
+==========================================================================================
+FILE: app/src/main/java/com/agrotruck/fleet/Cloud.kt
+==========================================================================================
+package com.agrotruck.fleet
+
+import android.content.Context
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Firebase sync layer. Keeps the existing fleet_v4 tree and reads both legacy JSON
+ * strings and native Realtime Database objects. New writes are native objects. */
+object Cloud {
+    private const val OWNER_UID = "AGmzxzWXLtdyoTPkCHHnNYVEd712"
+    private val keys = listOf("trucks", "trips", "points", "points_v5", "live_v5")
+    private val auth get() = FirebaseAuth.getInstance()
+    private val db get() = FirebaseDatabase.getInstance()
+    @Volatile private var initialized = false
+    @Volatile private var attached = false
+    private val listeners = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
+    @Volatile var status: String = "غير متصل بالحساب"
+        private set
+
+    @Synchronized fun init(context: Context) {
+        if (initialized) return
+        try { db.setPersistenceEnabled(true) } catch (_: Exception) { /* already initialized */ }
+        initialized = true
+        auth.addAuthStateListener { firebaseAuth ->
+            if (firebaseAuth.currentUser?.uid == OWNER_UID) attach(context.applicationContext)
+            else detach()
+        }
+    }
+
+    fun signedIn(): Boolean = auth.currentUser?.uid == OWNER_UID
+
+    fun login(email: String, password: String, done: (String) -> Unit) {
+        auth.signInWithEmailAndPassword(email.trim(), password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful && signedIn()) done("تم تسجيل الدخول")
+                else {
+                    if (task.isSuccessful) auth.signOut()
+                    done("تعذر الدخول: تحقق من الحساب المصرح به وكلمة المرور والإنترنت")
+                }
+            }
+    }
+
+    fun logout() = auth.signOut()
+
+    @Synchronized private fun detach() {
+        listeners.forEach { (reference, listener) -> reference.removeEventListener(listener) }
+        listeners.clear()
+        attached = false
+        status = "غير متصل بالحساب"
+    }
+
+    private fun ref(key: String) = db.reference.child("fleet_v4").child(key)
+
+    fun send(context: Context, key: String, item: JSONObject) {
+        if (key !in keys || item.optString("id").isBlank()) return
+        val path = "$key/${item.optString("id")}" 
+        context.getSharedPreferences("cloud_pending", Context.MODE_PRIVATE)
+            .edit().putString(path, item.toString()).apply()
+        if (signedIn()) flush(context.applicationContext)
+    }
+
+    @Synchronized fun flush(context: Context) {
+        if (!signedIn()) return
+        val preferences = context.getSharedPreferences("cloud_pending", Context.MODE_PRIVATE)
+        preferences.all.forEach { (path, value) ->
+            val raw = value as? String ?: return@forEach
+            val parts = path.split('/', limit = 2)
+            if (parts.size != 2 || parts[0] !in keys) return@forEach
+            val payload = try { jsonToFirebase(JSONObject(raw)) } catch (_: Exception) { return@forEach }
+            db.reference.child("fleet_v4").child(parts[0]).child(parts[1])
+                .setValue(payload).addOnCompleteListener { task ->
+                    if (task.isSuccessful) {
+                        if (preferences.getString(path, null) == raw) preferences.edit().remove(path).apply()
+                    } else status = "تعذر رفع البيانات: ${task.exception?.localizedMessage ?: "خطأ غير معروف"}"
+                }
+        }
+    }
+
+    @Synchronized private fun attach(context: Context) {
+        if (attached) return
+        attached = true
+        val connectionRef = db.getReference(".info/connected")
+        val connectionListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val connected = snapshot.getValue(Boolean::class.java) == true
+                status = if (connected) "متصل بالسحابة" else "غير متصل بالإنترنت"
+                if (connected) flush(context)
+            }
+            override fun onCancelled(error: DatabaseError) { status = error.message }
+        }
+        connectionRef.addValueEventListener(connectionListener)
+        listeners.add(connectionRef to connectionListener)
+
+        keys.forEach { key ->
+            val reference = ref(key)
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    if (!signedIn()) return
+                    snapshot.children.forEach childLoop@ { child ->
+                        try {
+                            val obj = snapshotToJson(child) ?: return@childLoop
+                            if (obj.optString("id").isBlank()) obj.put("id", child.key ?: return@childLoop)
+                            if (key == "points") {
+                                // Legacy V4 point records are preserved and copied into the V5 route collection.
+                                if (obj.optString("trip").isBlank()) return@childLoop
+                                Store.merge(context, "points_v5", obj)
+                            } else {
+                                if (!context.getSharedPreferences("cloud_pending", Context.MODE_PRIVATE)
+                                        .contains("$key/${obj.optString("id")}")) {
+                                    Store.merge(context, key, obj)
+                                }
+                            }
+                        } catch (_: Exception) { /* ignore malformed legacy row; keep other rows */ }
+                    }
+                }
+                override fun onCancelled(error: DatabaseError) {
+                    status = "رفض المزامنة: ${error.message}"
+                }
+            }
+            reference.addValueEventListener(listener)
+            listeners.add(reference to listener)
+        }
+        flush(context)
+    }
+
+    fun uploadExisting(context: Context) {
+        if (!signedIn()) return
+        listOf("trucks", "trips", "points_v5", "live_v5").forEach { key ->
+            Store.list(Store.read(context, key)).forEach { send(context, key, it) }
+        }
+    }
+
+    private fun snapshotToJson(snapshot: DataSnapshot): JSONObject? {
+        val value = snapshot.value ?: return null
+        return when (value) {
+            is String -> try { JSONObject(value) } catch (_: Exception) { null }
+            is Map<*, *> -> JSONObject(value.mapNotNull { (k, v) ->
+                (k as? String)?.let { it to firebaseToJsonValue(v) }
+            }.toMap())
+            else -> null
+        }
+    }
+
+    private fun firebaseToJsonValue(value: Any?): Any? = when (value) {
+        is Map<*, *> -> JSONObject(value.mapNotNull { (k, v) -> (k as? String)?.let { it to firebaseToJsonValue(v) } }.toMap())
+        is List<*> -> JSONArray(value.map { firebaseToJsonValue(it) })
+        null -> JSONObject.NULL
+        else -> value
+    }
+
+    private fun jsonToFirebase(value: Any?): Any? = when (value) {
+        is JSONObject -> buildMap<String, Any?> {
+            val iterator = value.keys()
+            while (iterator.hasNext()) {
+                val key = iterator.next()
+                put(key, jsonToFirebase(value.opt(key)))
+            }
+        }
+        is JSONArray -> (0 until value.length()).map { jsonToFirebase(value.opt(it)) }
+        JSONObject.NULL, null -> null
+        else -> value
+    }
+}
+
+
+==========================================================================================
+FILE: app/src/main/java/com/agrotruck/fleet/FleetMap.kt
+==========================================================================================
+package com.agrotruck.fleet
+import android.location.Location
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.unit.dp
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
+import org.osmdroid.util.MapTileIndex
+import org.json.JSONObject
+import android.graphics.*
+import android.graphics.drawable.BitmapDrawable
+
+@Composable fun FleetMap(points:List<JSONObject>, managerLocation:Location? = null){
+ val map=remember { mutableStateOf<MapView?>(null) }
+ DisposableEffect(Unit){onDispose{map.value?.onDetach()}}
+ AndroidView(modifier=Modifier.fillMaxWidth().height(340.dp),factory={c->
+  org.osmdroid.config.Configuration.getInstance().userAgentValue=c.packageName
+  MapView(c).apply{
+   map.value=this
+   setTileSource(object:OnlineTileSourceBase("Esri satellite",0,19,256,".jpg",arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/")){
+    override fun getTileURLString(index:Long)=baseUrl+MapTileIndex.getZoom(index)+"/"+MapTileIndex.getY(index)+"/"+MapTileIndex.getX(index)
+   })
+   setMultiTouchControls(true);controller.setZoom(6.0);controller.setCenter(GeoPoint(28.0,3.0))
+  }
+ },update={v->
+  v.overlays.clear()
+  points.groupBy{it.optString("trip")}.forEach{(_,p)->
+   val geo=p.sortedBy{it.optLong("time")}.map{GeoPoint(it.optDouble("lat"),it.optDouble("lon"))}
+   if(geo.isNotEmpty()){
+    val line=Polyline(v);line.setPoints(geo);line.outlinePaint.color=android.graphics.Color.GREEN;line.outlinePaint.strokeWidth=7f;v.overlays.add(line)
+    val b=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888);val canvas=Canvas(b);val paint=Paint(3);paint.textSize=65f;canvas.drawText("🚚",4f,72f,paint)
+    val marker=Marker(v);marker.position=geo.last();marker.icon=BitmapDrawable(v.resources,b);marker.setAnchor(.5f,.5f);marker.title="موقع السائق";v.overlays.add(marker)
+   }
+  }
+  if(managerLocation!=null && points.isNotEmpty()){
+   val last=points.maxByOrNull{it.optLong("time")}
+   if(last!=null){
+    val driverPoint=GeoPoint(last.optDouble("lat"),last.optDouble("lon"));val managerPoint=GeoPoint(managerLocation.latitude,managerLocation.longitude)
+    val connector=Polyline(v);connector.setPoints(listOf(managerPoint,driverPoint));connector.outlinePaint.color=android.graphics.Color.CYAN;connector.outlinePaint.strokeWidth=5f;v.overlays.add(connector)
+    val manager=Marker(v);manager.position=managerPoint;manager.title="موقع هاتف المدير";manager.setAnchor(.5f,.5f);v.overlays.add(manager)
+    val driver=Marker(v);driver.position=driverPoint;driver.title="موقع هاتف السائق / الشاحنة";driver.setAnchor(.5f,.5f);v.overlays.add(driver)
+    if(v.zoomLevelDouble<7){v.controller.setZoom(14.0);v.controller.setCenter(GeoPoint((managerPoint.latitude+driverPoint.latitude)/2.0,(managerPoint.longitude+driverPoint.longitude)/2.0))}
+   }
+  }else if(points.isNotEmpty()&&v.zoomLevelDouble<7){val p=points.maxByOrNull{it.optLong("time")}!!;v.controller.setZoom(15.0);v.controller.setCenter(GeoPoint(p.optDouble("lat"),p.optDouble("lon")))}
+  v.invalidate()
+ })
+}
+
+
+==========================================================================================
+FILE: app/src/main/java/com/agrotruck/fleet/MainActivity.kt
+==========================================================================================
+package com.agrotruck.fleet
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.location.Location
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import android.speech.*
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.viewinterop.AndroidView
+import android.webkit.WebView
+import org.json.*
+import java.util.UUID
+import java.io.File
+import kotlinx.coroutines.delay
+class MainActivity:ComponentActivity(){
+ private var message by mutableStateOf("")
+ private var refresh by mutableIntStateOf(0)
+ private var speechTarget:((String)->Unit)?=null
+ private var recognizer:SpeechRecognizer?=null
+ private var photoTrip=""
+ private val speech=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){r->val s=r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull();if(s!=null)speechTarget?.invoke(s) else message="لم يتم التعرف على الصوت"}
+ private val camera=registerForActivityResult(ActivityResultContracts.TakePicturePreview()){b->if(b!=null){val f=File(filesDir,UUID.randomUUID().toString()+".jpg");f.outputStream().use{b.compress(Bitmap.CompressFormat.JPEG,95,it)};savePhoto(f)}}
+ private val gallery=registerForActivityResult(ActivityResultContracts.GetContent()){u->if(u!=null)try{val f=File(filesDir,UUID.randomUUID().toString()+".jpg");contentResolver.openInputStream(u)!!.use{a->f.outputStream().use{a.copyTo(it)}};savePhoto(f)}catch(e:Exception){message="تعذر استيراد الصورة"}}
+ private fun savePhoto(f:File){Store.add(this,"photos",JSONObject().put("trip",photoTrip).put("file",f.name).put("time",System.currentTimeMillis()));refresh++;message="تم حفظ الصورة"}
+ private val permissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){message="تم تحديث الأذونات؛ أعد الضغط على الزر"}
+ private fun voice(target:(String)->Unit){speechTarget=target;val i=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ar-DZ");try{speech.launch(i)}catch(e:Exception){message="خدمة الصوت غير متاحة"}}
+ private fun localVoice(target:(String)->Unit){if(android.os.Build.VERSION.SDK_INT<31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){message="محرك النظام المحلي غير متاح؛ جرّب تنزيل العربية في إعدادات خدمات الصوت";return};if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO));return};try{recognizer?.destroy();recognizer=SpeechRecognizer.createOnDeviceSpeechRecognizer(this);recognizer!!.setRecognitionListener(object:RecognitionListener{override fun onReadyForSpeech(p:Bundle?){message="تحدث الآن"};override fun onBeginningOfSpeech(){};override fun onRmsChanged(v:Float){};override fun onBufferReceived(b:ByteArray?){};override fun onEndOfSpeech(){};override fun onError(e:Int){message="الصوت المحلي: خطأ $e؛ تحقق من تنزيل نموذج العربية"};override fun onResults(b:Bundle?){b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(target)};override fun onPartialResults(b:Bundle?){};override fun onEvent(e:Int,b:Bundle?){} });recognizer!!.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ar").putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true))}catch(e:Exception){message="تعذر تشغيل الصوت المحلي"}}
+ private fun requestManagerLocation(done:(Location?)->Unit){
+  if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION).let { if(android.os.Build.VERSION.SDK_INT>=33) it + Manifest.permission.POST_NOTIFICATIONS else it });done(null);return}
+  try{LocationServices.getFusedLocationProviderClient(this).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,null).addOnSuccessListener{done(it)}.addOnFailureListener{message="تعذر تحديد موقع هاتف المدير: ${it.localizedMessage}";done(null)}}catch(e:SecurityException){message="يجب السماح بالوصول إلى الموقع";done(null)}
+ }
+ private fun openGoogleDrivingRoute(origin:Location,destination:Location){
+  val url="https://www.google.com/maps/dir/?api=1&origin=${origin.latitude},${origin.longitude}&destination=${destination.latitude},${destination.longitude}&travelmode=driving"
+  try{startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}catch(e:Exception){message="تعذر فتح Google Maps"}
+ }
+ override fun onDestroy(){recognizer?.destroy();super.onDestroy()}
+ @Composable fun Field(label:String,v:String,change:(String)->Unit){OutlinedTextField(v,change,label={Text(label)},modifier=Modifier.fillMaxWidth());Row{TextButton(onClick={voice(change)}){Text("🎙 صوت")};TextButton(onClick={localVoice(change)}){Text("صوت محلي")}}}
+ @Composable fun Action(label:String,click:()->Unit){ElevatedButton(onClick=click,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),elevation=ButtonDefaults.elevatedButtonElevation(defaultElevation=8.dp),colors=ButtonDefaults.elevatedButtonColors(containerColor=Color(0xFF145C43),contentColor=Color.White)){Text(label)}}
+ @Composable fun CloudPanel(tick:Int){
+ var email by remember{mutableStateOf("")};var password by remember{mutableStateOf("")};var busy by remember{mutableStateOf(false)};var notice by remember{mutableStateOf("")}
+ val connected=remember(tick,notice){Cloud.signedIn()};val status=remember(tick,notice){Cloud.status}
+ Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){
+ Text("☁ المزامنة السحابية • $status")
+ if(!connected){OutlinedTextField(email,{email=it},label={Text("البريد الإلكتروني")},singleLine=true,modifier=Modifier.fillMaxWidth());OutlinedTextField(password,{password=it},label={Text("كلمة المرور")},singleLine=true,visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth());Button(enabled=!busy&&email.isNotBlank()&&password.isNotBlank(),onClick={busy=true;Cloud.login(email,password){notice=it;busy=false;password="";refresh++}}){Text("تسجيل الدخول")}}
+ else {TextButton(onClick={Cloud.flush(this@MainActivity);notice="تم طلب المزامنة"}){Text("مزامنة الآن")};var confirm by remember{mutableStateOf(false)};TextButton(onClick={confirm=true}){Text("رفع السجلات المحلية القديمة")};if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("رفع البيانات القديمة")},text={Text("قد تستبدل السجلات السحابية ذات المعرف نفسه. استخدم هذا الخيار على الهاتف الأصلي فقط.")},confirmButton={TextButton(onClick={confirm=false;Cloud.uploadExisting(this@MainActivity)}){Text("رفع")}},dismissButton={TextButton(onClick={confirm=false}){Text("إلغاء")}});TextButton(onClick={stopService(Intent(this@MainActivity,TrackingService::class.java));Cloud.logout();notice="تم تسجيل الخروج"}){Text("خروج من السحابة")}}
+ if(notice.isNotBlank())Text(notice)
+ }}
+ }
+ override fun onCreate(b:Bundle?){super.onCreate(b);Store.migrate(this);Cloud.init(this);setContent{MaterialTheme(colorScheme=lightColorScheme(primary=Color(0xFF145C43))){CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl){
+ var mode by remember{mutableStateOf(getSharedPreferences("mode",0).getString("role","monitor")?:"monitor")};var tab by remember{mutableStateOf("الرحلات")};var truck by remember{mutableStateOf("")};var driver by remember{mutableStateOf("")};var phone by remember{mutableStateOf("")};var plate by remember{mutableStateOf("")};var start by remember{mutableStateOf("")};var end by remember{mutableStateOf("")};var name by remember{mutableStateOf("")};val stops=remember{mutableStateListOf<String>()};var selected by remember{mutableStateOf("")};var detail by remember{mutableStateOf("")};var tick by remember{mutableIntStateOf(0)};var managerLocation by remember{mutableStateOf<Location?>(null)};LaunchedEffect(Unit){while(true){delay(2000);tick++}}
+ val trucks=remember(refresh,tick){Store.list(Store.read(this@MainActivity,"trucks"))};val trips=remember(refresh,tick){Store.list(Store.read(this@MainActivity,"trips"))};val points=remember(tick,refresh){Store.list(Store.read(this@MainActivity,"points_v5")).sortedBy{it.optLong("time")}};val photos=remember(refresh,tick){Store.list(Store.read(this@MainActivity,"photos"))}
+ Column(Modifier.fillMaxSize().background(Color(0xFFEAF4EE)).verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+ Card(colors=CardDefaults.cardColors(containerColor=Color(0xFF145C43)),elevation=CardDefaults.cardElevation(8.dp),modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(20.dp)){Text("🚚 AGRO TRUCK PRO",style=MaterialTheme.typography.headlineMedium,color=Color.White);Text("FLEET & TRIPS TRACKER • V6 PROFESSIONAL LIVE",color=Color.White)}}
+ CloudPanel(tick);Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){Text("وضع الجهاز: "+if(mode=="driver") "السائق • إرسال" else "المدير • مراقبة فقط");Row{TextButton(onClick={stopService(Intent(this@MainActivity,TrackingService::class.java));mode="monitor";getSharedPreferences("mode",0).edit().putString("role",mode).apply()}){Text("المراقبة")};TextButton(onClick={mode="driver";getSharedPreferences("mode",0).edit().putString("role",mode).apply()}){Text("السائق")}}}};Row{listOf("الشاحنات","الرحلات","التتبع").forEach{t->TextButton(onClick={tab=t}){Text(t)}}};if(message.isNotBlank())Text(message)
+ when(tab){"الشاحنات"->{Field("اسم الشاحنة",truck){truck=it};Field("رقم التسجيل",plate){plate=it};Field("السائق",driver){driver=it};Field("الهاتف",phone){phone=it};Action("＋ حفظ الشاحنة"){if(truck.isBlank()||plate.isBlank()||driver.isBlank())message="أكمل بيانات الشاحنة" else {Store.add(this@MainActivity,"trucks",JSONObject().put("id",UUID.randomUUID().toString()).put("name",truck).put("plate",plate).put("driver",driver).put("phone",phone));refresh++;truck="";plate="";driver="";phone=""}};trucks.forEach{t->Text("🚚 ${t.optString("name")} | ${t.optString("plate")} | ${t.optString("driver")} | ${t.optString("phone")}")}}
+ "الرحلات"->{Text("اختر الشاحنة");trucks.forEach{t->Row{RadioButton(selected==t.optString("id"),{selected=t.optString("id")});Text(t.optString("name"))}};Field("اسم الرحلة",name){name=it};Field("نقطة الانطلاق",start){start=it};stops.forEachIndexed{i,s->Field("نقطة توقف ${i+1}",s){if(i<stops.size)stops[i]=it};TextButton(onClick={stops.removeAt(i)}){Text("حذف التوقف")}};Action("＋ إضافة توقف"){stops.add("")};Field("نقطة الوصول النهائية",end){end=it};Action("حفظ الرحلة"){if(selected.isBlank()||start.isBlank()||end.isBlank()||name.isBlank()||stops.any{it.isBlank()})message="أكمل جميع الحقول" else {Store.add(this@MainActivity,"trips",JSONObject().put("id",UUID.randomUUID().toString()).put("truck",selected).put("name",name).put("start",start).put("end",end).put("stops",JSONArray(stops.toList())).put("status","جاهزة"));refresh++;name="";start="";end="";stops.clear();message="تم حفظ الرحلة"}}}
+ else->{trips.forEach{t->val id=t.optString("id");Action("${t.optString("name")} — ${t.optString("status")}"){detail=id}};val t=trips.firstOrNull{it.optString("id")==detail};if(t!=null){Text("${t.optString("start")} ← ${t.optString("end")}");val a=t.optJSONArray("stops")?:JSONArray();for(i in 0 until a.length())Text("توقف ${i+1}: ${a.optString(i)}");if(mode=="driver") {Action("▶ بدء إرسال موقع السائق"){if(!Cloud.signedIn()){message="سجل الدخول أولاً"}else if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION).let { if(android.os.Build.VERSION.SDK_INT>=33) it + Manifest.permission.POST_NOTIFICATIONS else it })}else if(getSharedPreferences("gps_status",0).getString("activeTrip","")?.let{it.isNotBlank()&&it!=detail}==true)message="أنه الرحلة النشطة أولاً" else if(getSharedPreferences("gps_status",0).getString("activeTrip","")==detail){message="التتبع يعمل بالفعل"} else {startForegroundService(Intent(this@MainActivity,TrackingService::class.java).putExtra("trip",detail));Store.update(this@MainActivity,"trips",detail){it.put("status","نشطة").put("started",System.currentTimeMillis())};refresh++}};Action("إيقاف إرسال الموقع"){stopService(Intent(this@MainActivity,TrackingService::class.java))};Action("■ إنهاء الرحلة"){if(getSharedPreferences("gps_status",0).getString("activeTrip","")==detail){stopService(Intent(this@MainActivity,TrackingService::class.java));Store.update(this@MainActivity,"trips",detail){it.put("status","منتهية").put("ended",System.currentTimeMillis())};refresh++}}};Action("📷 تصوير"){photoTrip=detail;try{camera.launch(null)}catch(e:Exception){message="الكاميرا غير متاحة"}};Action("استيراد صورة"){photoTrip=detail;gallery.launch("image/*")};Text("الصور: ${photos.count{it.optString("trip")==detail}}")
+ val p=points.filter{it.optString("trip")==detail}.sortedBy{it.optLong("time")};Text("إحداثيات مسجلة: ${p.size}");val routeMeters= p.zipWithNext().sumOf{(a,b)->val d=FloatArray(1);Location.distanceBetween(a.optDouble("lat"),a.optDouble("lon"),b.optDouble("lat"),b.optDouble("lon"),d);d[0].toDouble()};if(p.size>1)Text("المسافة المقطوعة حسب نقاط GPS: ${String.format(java.util.Locale.US,"%.2f",routeMeters/1000.0)} كم");if(mode=="driver")Text(getSharedPreferences("gps_status",0).getString("state","لم يبدأ التتبع")?:"");val live=Store.list(Store.read(this@MainActivity,"live_v5")).firstOrNull{it.optString("id")==detail};val liveFixTime=live?.let{it.optLong("locationTime",it.optLong("time"))}?:0L;val age=System.currentTimeMillis()-liveFixTime;Text(if(live==null) "لا يوجد موقع حديث للسائق" else if(age>45000) "آخر موقع معروف • لا يوجد تحديث حديث" else live.optString("state"));if(live!=null)Text("آخر تحديث للسائق: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(live.optLong("time"))));FleetMap(p,managerLocation);Text("🚚 الأخضر: مسار السائق • السماوي: الربط المباشر بين الهاتفين • © Esri / imagery providers");p.lastOrNull()?.let{l->
+ val driverLoc=Location("driver").apply{latitude=l.optDouble("lat");longitude=l.optDouble("lon")}
+ Text("موقع السائق: ${l.optDouble("lat")}, ${l.optDouble("lon")} • ${l.optDouble("speed").toInt()} كم/س • دقة ${l.optDouble("accuracy",0.0).toInt()} م")
+ Text(if(System.currentTimeMillis()-l.optLong("locationTime",l.optLong("time"))>45000L) "تنبيه: موقع السائق المعروض قديم، وليس بثاً مباشراً حالياً." else "إشارة السائق حديثة • يتم استقبال تحديثات الرحلة.")
+ Action("فتح موقع الشاحنة في Google Maps"){try{startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.google.com/maps/@${l.optDouble("lat")},${l.optDouble("lon")},16z/data=!3m1!1e3")))}catch(e:Exception){message="تعذر فتح الخريطة"}}
+ if(mode=="monitor"){
+  Action(if(managerLocation==null) "تحديد موقعي على هاتف المدير" else "تحديث موقعي على هاتف المدير"){requestManagerLocation{loc->if(loc!=null){managerLocation=loc;message="تم تحديد موقع هاتف المدير بدقة ${loc.accuracy.toInt()} متر"};refresh++}}
+  if(managerLocation!=null){val direct=FloatArray(1);Location.distanceBetween(managerLocation!!.latitude,managerLocation!!.longitude,driverLoc.latitude,driverLoc.longitude,direct);Text("المسافة المباشرة بين الهاتفين: ${String.format(java.util.Locale.US,"%.2f",direct[0]/1000.0)} كم");Text("موقع المدير: ${managerLocation!!.latitude}, ${managerLocation!!.longitude}");Action("رسم مسار القيادة بين الهاتفين في Google Maps"){openGoogleDrivingRoute(managerLocation!!,driverLoc)}}
+  else Text("حدد موقع هاتف المدير لاحتساب المسافة وفتح مسار القيادة إلى هاتف السائق.")
+ }
+ };p.takeLast(10).forEach{l->Text("${l.optDouble("lat")}, ${l.optDouble("lon")}")}}}
+ }
+ Text("المزامنة تشمل الشاحنات والرحلات وإحداثيات GPS؛ الصور محلية فقط.")
+ }}}}}
+}
+
+
+==========================================================================================
+FILE: app/src/main/java/com/agrotruck/fleet/Store.kt
+==========================================================================================
+package com.agrotruck.fleet
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+object Store {
+    private const val PREFS = "fleet"
+
+    @Synchronized fun read(context: Context, key: String): JSONArray = try {
+        JSONArray(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key, "[]") ?: "[]")
+    } catch (_: Exception) { JSONArray() }
+
+    private fun save(context: Context, key: String, array: JSONArray) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key, array.toString()).apply()
+    }
+
+    @Synchronized fun add(context: Context, key: String, item: JSONObject) {
+        if (item.optString("id").isBlank()) item.put("id", UUID.randomUUID().toString())
+        val array = read(context, key)
+        array.put(item)
+        save(context, key, array)
+        Cloud.send(context, key, item)
+    }
+
+    @Synchronized fun update(context: Context, key: String, id: String, change: (JSONObject) -> Unit) {
+        val array = read(context, key)
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            if (item.optString("id") == id) {
+                change(item)
+                save(context, key, array)
+                Cloud.send(context, key, item)
+                return
+            }
+        }
+    }
+
+    /** Merge remote data without echoing it back to Firebase. */
+    @Synchronized fun merge(context: Context, key: String, item: JSONObject) {
+        val id = item.optString("id")
+        if (id.isBlank()) return
+        val array = read(context, key)
+        for (index in 0 until array.length()) {
+            val old = array.optJSONObject(index) ?: continue
+            if (old.optString("id") == id) {
+                array.put(index, item)
+                save(context, key, array)
+                return
+            }
+        }
+        array.put(item)
+        save(context, key, array)
+    }
+
+    /** Preserve legacy local points and copy them to the V5 route store exactly once. */
+    @Synchronized fun migrate(context: Context) {
+        listOf("trucks", "trips", "points", "points_v5", "live_v5").forEach { key ->
+            val array = read(context, key)
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                if (item.optString("id").isBlank()) item.put("id", UUID.randomUUID().toString())
+            }
+            save(context, key, array)
+        }
+        val legacy = list(read(context, "points"))
+        val current = list(read(context, "points_v5")).associateBy { it.optString("id") }.toMutableMap()
+        legacy.forEach { point ->
+            val id = point.optString("id")
+            if (id.isNotBlank() && !current.containsKey(id) && point.optString("trip").isNotBlank()) current[id] = point
+        }
+        save(context, "points_v5", JSONArray(current.values.toList()))
+    }
+
+    fun list(array: JSONArray): List<JSONObject> =
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}
+
+
+==========================================================================================
+FILE: app/src/main/java/com/agrotruck/fleet/TrackingConfig.kt
+==========================================================================================
+package com.agrotruck.fleet
+object TrackingConfig {
+ const val UPDATE_INTERVAL_MS = 10_000L
+ // Add a secure HTTPS tracking endpoint and driver authentication before live multi-phone use.
+ const val TRACKING_ENDPOINT = ""
+}
+
+
+==========================================================================================
+FILE: app/src/main/java/com/agrotruck/fleet/TrackingService.kt
+==========================================================================================
+package com.agrotruck.fleet
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONObject
+
+class TrackingService : Service(), LocationListener {
+    private lateinit var locationManager: LocationManager
+    private var activeTripId = ""
+    private var previousAcceptedLocation: Location? = null
+    private var lastAcceptedElapsed = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        Cloud.init(this)
+        locationManager = getSystemService(LocationManager::class.java)
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notificationManager.createNotificationChannel(
+                NotificationChannel("fleet_gps", "تتبع الرحلات", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (getSharedPreferences("mode", MODE_PRIVATE).getString("role", "monitor") != "driver" || !Cloud.signedIn()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (activeTripId.isNotBlank()) return START_NOT_STICKY
+        activeTripId = intent?.getStringExtra("trip")?.takeIf { it.isNotBlank() } ?: run {
+            stopSelf(); return START_NOT_STICKY
+        }
+
+        val notification = Notification.Builder(this, "fleet_gps")
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle("AGRO TRUCK PRO • GPS")
+            .setContentText("يتم إرسال موقع السائق للمدير")
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(11, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(11, notification)
+        }
+
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            updateState("إذن الموقع غير ممنوح")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        return try {
+            if (!locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                updateState("GPS متوقف")
+                publishHeartbeat("GPS متوقف")
+                stopSelf()
+                START_NOT_STICKY
+            } else {
+                locationManager.removeUpdates(this)
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 0f, this, Looper.getMainLooper())
+                getSharedPreferences("gps_status", MODE_PRIVATE).edit()
+                    .putString("activeTrip", activeTripId).putString("state", "بانتظار إشارة GPS دقيقة").apply()
+                START_STICKY
+            }
+        } catch (security: SecurityException) {
+            updateState("تعذر الوصول إلى GPS: تحقق من الأذونات")
+            stopSelf()
+            START_NOT_STICKY
+        } catch (error: Exception) {
+            updateState("تعذر بدء GPS: ${error.localizedMessage}")
+            stopSelf()
+            START_NOT_STICKY
+        }
+    }
+
+    override fun onLocationChanged(location: Location) {
+        if (!Cloud.signedIn()) { stopSelf(); return }
+        val now = System.currentTimeMillis()
+        val fixAge = now - location.time
+        if (!location.hasAccuracy() || location.accuracy > 50f || fixAge !in 0..20_000L) {
+            updateState("إشارة GPS ضعيفة أو غير دقيقة")
+            publishHeartbeat("إشارة GPS ضعيفة")
+            return
+        }
+        if (lastAcceptedElapsed != 0L && SystemClock.elapsedRealtime() - lastAcceptedElapsed < 2500L) return
+
+        val old = previousAcceptedLocation
+        if (old != null && location.time <= old.time) return
+        val distanceMeters = old?.distanceTo(location) ?: 0f
+        val seconds = if (old == null) 0.0 else (location.time - old.time) / 1000.0
+        // Reject impossible jumps, but do not demand movement before recording the first fix.
+        if (old != null && seconds > 0 && distanceMeters / seconds > 55.0) {
+            updateState("تم استبعاد قفزة GPS غير منطقية")
+            return
+        }
+
+        val movementThreshold = maxOf(4f, minOf(location.accuracy, 12f), old?.accuracy ?: 0f)
+        val moved = old == null || distanceMeters >= movementThreshold
+        if (moved) {
+            val speedKmh = if (location.hasSpeed()) location.speed * 3.6 else if (seconds > 0) distanceMeters / seconds * 3.6 else 0.0
+            val point = JSONObject()
+                .put("id", "${activeTripId}_${location.time}")
+                .put("trip", activeTripId)
+                .put("lat", location.latitude)
+                .put("lon", location.longitude)
+                .put("time", location.time)
+                .put("speed", speedKmh)
+                .put("bearing", if (location.hasBearing()) location.bearing.toDouble() else 0.0)
+                .put("accuracy", location.accuracy.toDouble())
+            Store.add(this, "points_v5", point)
+            previousAcceptedLocation = Location(location)
+        }
+        lastAcceptedElapsed = SystemClock.elapsedRealtime()
+        updateState("GPS دقيق • ${location.accuracy.toInt()} متر")
+        publishHeartbeat(if (moved) "تتبع مباشر" else "الشاحنة ثابتة أو تتحرك ضمن هامش دقة GPS", location)
+    }
+
+    private fun publishHeartbeat(state: String, freshFix: Location? = null) {
+        if (activeTripId.isBlank() || !Cloud.signedIn()) return
+        val lastFix = freshFix ?: previousAcceptedLocation
+        val heartbeat = JSONObject()
+            .put("id", activeTripId)
+            .put("trip", activeTripId)
+            .put("time", System.currentTimeMillis()) // heartbeat time
+            .put("state", state)
+            .put("role", "driver")
+        lastFix?.let { fix ->
+            heartbeat.put("lat", fix.latitude)
+                .put("lon", fix.longitude)
+                .put("accuracy", if (fix.hasAccuracy()) fix.accuracy.toDouble() else -1.0)
+                .put("speed", if (fix.hasSpeed()) fix.speed * 3.6 else 0.0)
+                .put("bearing", if (fix.hasBearing()) fix.bearing.toDouble() else 0.0)
+                .put("locationTime", fix.time) // actual GPS fix time, separate from heartbeat
+        }
+        Store.merge(this, "live_v5", heartbeat)
+        Cloud.send(this, "live_v5", heartbeat)
+    }
+
+    private fun updateState(state: String) {
+        getSharedPreferences("gps_status", MODE_PRIVATE).edit().putString("state", state).apply()
+    }
+
+    override fun onProviderDisabled(provider: String) {
+        updateState("GPS متوقف")
+        publishHeartbeat("GPS السائق متوقف")
+    }
+
+    override fun onProviderEnabled(provider: String) { updateState("GPS يعمل • بانتظار الموقع") }
+    @Deprecated("Deprecated by Android") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+    override fun onDestroy() {
+        publishHeartbeat("إرسال موقع السائق متوقف")
+        try { locationManager.removeUpdates(this) } catch (_: Exception) {}
+        getSharedPreferences("gps_status", MODE_PRIVATE).edit().remove("activeTrip").putString("state", "التتبع متوقف").apply()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+
+
+==========================================================================================
+FILE: build.gradle.kts
+==========================================================================================
+plugins {
+ id("com.google.gms.google-services") version "4.4.2" apply false
+ id("com.android.application") version "8.7.3" apply false
+ id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+ id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+}
+
+
+==========================================================================================
+FILE: database.rules.example.json
+==========================================================================================
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "fleet_v4": {
+      ".read": "auth != null && auth.uid === 'AGmzxzWXLtdyoTPkCHHnNYVEd712'",
+      ".write": "auth != null && auth.uid === 'AGmzxzWXLtdyoTPkCHHnNYVEd712'"
+    }
+  }
+}
+
+
+==========================================================================================
+FILE: gradle.properties
+==========================================================================================
+org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+
+
+==========================================================================================
+FILE: settings.gradle.kts
+==========================================================================================
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+rootProject.name = "AGRO-TRUCK-PRO-FLEET-TRIPS-TRACKER"
+include(":app")
+
