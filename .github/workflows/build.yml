@@ -1,5 +1,5 @@
 
-name: FLEET TRIPS TRACKER APK Builder
+name: AGRO TRUCK FLEET V4 CLOUD APK Builder
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -28,17 +28,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare Android SDK
+      - name: Prepare Android SDK 35
         shell: bash
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
 
           if [ ! -x "$MANAGER" ]; then
-            MANAGER=$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -n 1)
+            MANAGER=$(find "$SDK/cmdline-tools" \
+              -path '*/bin/sdkmanager' \
+              -type f | sort -V | tail -n 1)
           fi
 
           test -x "$MANAGER"
+
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
@@ -56,35 +59,71 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Extract Fleet Tracker ZIP
+      - name: Verify Fleet V4 package
         shell: bash
         run: |
           test -f fleetpkg.zip
           unzip -t fleetpkg.zip
+
+      - name: Extract Fleet V4 project
+        shell: bash
+        run: |
           mkdir -p fleet_source
           unzip -o fleetpkg.zip -d fleet_source
 
           SETTINGS=$(find fleet_source -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            | head -n 1)
+            \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
+            -print -quit)
 
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: Gradle project not found"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          PROJECT_DIR=$(realpath "$PROJECT_DIR")
+          PROJECT_DIR=$(realpath "$(dirname "$SETTINGS")")
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project found: $PROJECT_DIR"
 
+      - name: Verify Firebase configuration
+        shell: bash
+        run: |
+          CONFIG="$PROJECT_DIR/app/google-services.json"
+
+          if [ ! -f "$CONFIG" ]; then
+            echo "ERROR: Firebase configuration missing"
+            exit 1
+          fi
+
+          python3 - "$CONFIG" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as f:
+              data = json.load(f)
+
+          packages = [
+              c["client_info"]["android_client_info"]["package_name"]
+              for c in data["client"]
+          ]
+
+          assert "com.agrotruck.fleet" in packages, \
+              "Firebase package name mismatch"
+
+          assert data["project_info"]["project_id"] == "agro-truck-fleet", \
+              "Firebase project mismatch"
+
+          print("Firebase configuration verified")
+          PY
+
       - name: Configure local properties
         shell: bash
         run: |
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" \
+            > "$PROJECT_DIR/local.properties"
 
-      - name: Build Fleet Tracker APK
+      - name: Build AGRO TRUCK FLEET V4 APK
         shell: bash
         run: |
           cd "$PROJECT_DIR"
@@ -94,27 +133,28 @@ jobs:
             --stacktrace \
             --console=plain
 
-      - name: Prepare APK
+      - name: Prepare final APK
         shell: bash
         run: |
           mkdir -p "$GITHUB_WORKSPACE/output"
 
           APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -type f -name '*.apk' | head -n 1)
+            -type f -name '*.apk' -print -quit)
 
           if [ -z "$APK" ]; then
             echo "ERROR: APK not found"
             exit 1
           fi
 
-          cp "$APK" "$GITHUB_WORKSPACE/output/FLEET-TRIPS-TRACKER.apk"
+          cp "$APK" \
+            "$GITHUB_WORKSPACE/output/AGRO-TRUCK-FLEET-V4-CLOUD.apk"
 
           ls -lh "$GITHUB_WORKSPACE/output"
 
-      - name: Upload Fleet Tracker APK
+      - name: Upload AGRO TRUCK FLEET V4 APK
         uses: actions/upload-artifact@v4
         with:
-          name: FLEET-TRIPS-TRACKER-APK
-          path: output/FLEET-TRIPS-TRACKER.apk
+          name: AGRO-TRUCK-FLEET-V4-CLOUD-APK
+          path: output/AGRO-TRUCK-FLEET-V4-CLOUD.apk
           if-no-files-found: error
           retention-days: 30
