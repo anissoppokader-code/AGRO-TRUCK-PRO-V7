@@ -28,33 +28,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK
+      - name: Prepare Android SDK
         shell: bash
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -x "$MANAGER" ]; then
+            MANAGER=$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -n 1)
+          fi
+
+          test -x "$MANAGER"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
-          SDKMANAGER=$(find "$SDK/cmdline-tools" \
-            -type f -name sdkmanager | sort -V | tail -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "SDK Manager not found"
-            exit 1
-          fi
-
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
           set +o pipefail
-          yes | sdkmanager --licenses
+          yes | "$MANAGER" --sdk_root="$SDK" --licenses
+          set -o pipefail
 
-      - name: Install Android SDK 35
-        run: |
-          sdkmanager \
+          "$MANAGER" --sdk_root="$SDK" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
@@ -64,61 +56,65 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Verify fleet package
+      - name: Extract Fleet Tracker ZIP
+        shell: bash
         run: |
           test -f fleetpkg.zip
           unzip -t fleetpkg.zip
+          mkdir -p fleet_source
+          unzip -o fleetpkg.zip -d fleet_source
 
-      - name: Extract fleet project
-        shell: bash
-        run: |
-          mkdir -p fleet-build
-          unzip -o fleetpkg.zip -d fleet-build
-
-          SETTINGS=$(find fleet-build -type f \
-            \( -name settings.gradle.kts \
-            -o -name settings.gradle \) \
-            -print -quit)
+          SETTINGS=$(find fleet_source -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "Gradle project not found"
+            echo "ERROR: Gradle project not found"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
+          PROJECT_DIR=$(realpath "$PROJECT_DIR")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project found: $PROJECT_DIR"
 
       - name: Configure local properties
+        shell: bash
         run: |
-          echo "sdk.dir=$ANDROID_HOME" \
-            > "$PROJECT_DIR/local.properties"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
 
       - name: Build Fleet Tracker APK
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
+
           gradle :app:assembleDebug \
             --no-daemon \
-            --stacktrace
+            --stacktrace \
+            --console=plain
 
       - name: Prepare APK
+        shell: bash
         run: |
-          mkdir -p apk-output
+          mkdir -p "$GITHUB_WORKSPACE/output"
+
           APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -type f -name "*.apk" -print -quit)
+            -type f -name '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "APK not found"
+            echo "ERROR: APK not found"
             exit 1
           fi
 
-          cp "$APK" \
-            apk-output/FLEET-TRIPS-TRACKER.apk
+          cp "$APK" "$GITHUB_WORKSPACE/output/FLEET-TRIPS-TRACKER.apk"
+
+          ls -lh "$GITHUB_WORKSPACE/output"
 
       - name: Upload Fleet Tracker APK
         uses: actions/upload-artifact@v4
         with:
           name: FLEET-TRIPS-TRACKER-APK
-          path: apk-output/FLEET-TRIPS-TRACKER.apk
+          path: output/FLEET-TRIPS-TRACKER.apk
           if-no-files-found: error
           retention-days: 30
