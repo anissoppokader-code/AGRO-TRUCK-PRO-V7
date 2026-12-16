@@ -50,6 +50,8 @@ private val Pale = Color(0xFFEAF5EF)
 private val Orange = Color(0xFFE88925)
 private val Ink = Color(0xFF172A25)
 
+private data class OcrLineInfo(val text: String, val left: Int, val top: Int, val right: Int, val bottom: Int)
+
 private data class WeighRecord(
     val id: String,
     val date: String,
@@ -115,36 +117,36 @@ private fun WeighbridgeScreen() {
     fun extractSerialValue(text: String, labels: List<String>): String? =
         extractLabeledNumber(text, labels, allowLongIdentifier = true)
 
-    fun applyOcr(text: String, target: String) {
+    fun applyOcr(text: String, target: String, ocrLines: List<OcrLineInfo> = emptyList()) {
         receiptText = text
         var found = 0
         if (target == "receipt" || target == "all") {
-            val emptyCandidate = extractWeightValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
-            val loadedCandidate = extractWeightValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
+            val emptyCandidate = extractReceiptNumber(text, ocrLines, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"), allowLongIdentifier = false)
+            val loadedCandidate = extractReceiptNumber(text, ocrLines, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"), allowLongIdentifier = false)
             if (emptyCandidate != null) { emptyText = emptyCandidate; found++ }
             if (loadedCandidate != null && loadedCandidate != emptyCandidate) { loadedText = loadedCandidate; found++ }
-            extractSerialValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "N° ticket", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
+            extractReceiptNumber(text, ocrLines, listOf("N° Série", "No Série", "N Serie", "Numero", "N° ticket", "Ticket", "رقم الوصل"), allowLongIdentifier = true)?.let { serial = it; found++ }
             extractTextValue(text, listOf("Chauffeur", "Conducteur", "Driver", "السائق"))?.let { driver = it; found++ }
             extractTextValue(text, listOf("Nom du Véhicule", "Nom du Vehicule", "Véhicule", "Vehicule", "Camion", "Matricule", "Immatriculation", "Truck", "الشاحنة"))?.let { truck = it; found++ }
             extractTextValue(text, listOf("Produit", "Marchandise", "Nature", "الحمولة"))?.let { cargo = it; found++ }
         } else {
             when (target) {
                 "empty" -> {
-                    val v = extractWeightValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
+                    val v = extractReceiptNumber(text, ocrLines, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"), allowLongIdentifier = false)
                     v?.let { emptyText = it.replace(',', '.'); found++ }
                 }
                 "loaded" -> {
-                    val v = extractWeightValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
+                    val v = extractReceiptNumber(text, ocrLines, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"), allowLongIdentifier = false)
                     v?.let { loadedText = it.replace(',', '.'); found++ }
                 }
-                "serial" -> extractSerialValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
+                "serial" -> extractReceiptNumber(text, ocrLines, listOf("N° Série", "No Série", "N Serie", "Numero", "Ticket", "رقم الوصل"), allowLongIdentifier = true)?.let { serial = it; found++ }
                 "truck" -> extractTextValue(text, listOf("Nom du Véhicule", "Nom du Vehicule", "Véhicule", "Vehicule", "Camion", "Matricule", "Immatriculation", "Truck"))?.let { truck = it; found++ }
                 "driver" -> extractTextValue(text, listOf("Chauffeur", "Conducteur", "Driver"))?.let { driver = it; found++ }
                 "cargo" -> extractTextValue(text, listOf("Produit", "Marchandise", "Nature"))?.let { cargo = it; found++ }
             }
         }
         status = if (found > 0) {
-            "تم العثور على $found قيمة/بيان. المحرك الحالي يقرأ النص المطبوع بالفرنسية؛ الأرقام اليدوية والعربية قد تحتاج إدخالاً يدوياً. راجع البون قبل الاعتماد."
+            "تم استخراج $found قيمة/بيان مبدئياً. راجع الأرقام والحقول قبل اعتماد الوزن؛ القيم الكبيرة التي تبدو بالكيلوغرام تُحوّل إلى قنطار."
         } else {
             "لم أجد قيمة مؤكدة للحقل المطلوب. لم أضع أي وزن افتراضي؛ أدخله يدوياً أو أعد تصوير البون."
         }
@@ -172,7 +174,13 @@ private fun WeighbridgeScreen() {
         try {
             val image = InputImage.fromFilePath(context, uri)
             TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
-                .addOnSuccessListener { applyOcr(it.text, target) }
+                 .addOnSuccessListener { result ->
+                    val lines = result.textBlocks.flatMap { block -> block.lines }.mapNotNull { line ->
+                        val r = line.boundingBox ?: return@mapNotNull null
+                        OcrLineInfo(line.text, r.left, r.top, r.right, r.bottom)
+                    }
+                    applyOcr(result.text, target, lines)
+                }
                 .addOnFailureListener { status = "تعذرت قراءة الصورة. جرّب صورة أوضح أو أدخل البيانات يدوياً." }
         } catch (_: Exception) {
             status = "تعذر فتح الصورة المحددة."
@@ -530,6 +538,66 @@ private fun findNumber(s: String): String? {
     return pattern.find(normalized)?.value?.replace(" ", "")?.replace("\u00A0", "")
 }
 
+
+private fun extractReceiptNumber(
+    text: String,
+    ocrLines: List<OcrLineInfo>,
+    labels: List<String>,
+    allowLongIdentifier: Boolean
+): String? {
+    // First use OCR geometry: a handwritten value may be in a separate OCR line
+    // but horizontally aligned with its printed French label.
+    if (ocrLines.isNotEmpty()) {
+        val normalizedLabels = labels.map(::normalizeText).filter { it.isNotBlank() }
+        val allFieldLabels = listOf(
+            "poids vide", "poids a vide", "tare", "poids plein", "poids charge",
+            "poids total", "poids net", "n serie", "numero", "ticket", "montant",
+            "date", "nom du vehicule", "vehicule", "chauffeur", "conducteur",
+            "camion", "matricule", "immatriculation"
+        ).map(::normalizeText)
+
+        val labelLines = ocrLines.filter { line ->
+            val n = normalizeText(line.text)
+            normalizedLabels.any { n.contains(it) }
+        }
+
+        for (labelLine in labelLines) {
+            val labelCenterY = (labelLine.top + labelLine.bottom) / 2
+            val labelHeight = (labelLine.bottom - labelLine.top).coerceAtLeast(1)
+            val maxDistance = maxOf(70, labelHeight * 3)
+            val candidates = ocrLines.mapNotNull { candidate ->
+                if (candidate === labelLine) return@mapNotNull null
+                val candidateNorm = normalizeText(candidate.text)
+                if (allFieldLabels.any { candidateNorm.contains(it) }) return@mapNotNull null
+                val number = findNumber(candidate.text) ?: return@mapNotNull null
+                val digits = normalizeDigits(number).filter(Char::isDigit)
+                if (digits.isEmpty()) return@mapNotNull null
+                if (!allowLongIdentifier && digits.length > 7) return@mapNotNull null
+                if (allowLongIdentifier && digits.length > 12) return@mapNotNull null
+                val candidateCenterY = (candidate.top + candidate.bottom) / 2
+                val distance = kotlin.math.abs(candidateCenterY - labelCenterY)
+                if (distance > maxDistance) return@mapNotNull null
+                Triple(number, distance, candidate.left)
+            }.sortedWith(compareBy<Triple<String, Int, Int>> { it.second }.thenByDescending { it.third })
+
+            val nearest = candidates.firstOrNull()?.first
+            if (nearest != null) {
+                if (allowLongIdentifier) return nearest
+                val parsed = nearest.replace(',', '.').toDoubleOrNull() ?: continue
+                if (parsed <= 0.0 || parsed > 1_000_000.0) continue
+                val context = normalizeText(labelLine.text + " " + nearest)
+                val asQuintal = if (parsed >= 1000.0 || Regex("\\bkg\\b|kilogram|kilogramme|kilo").containsMatchIn(context)) parsed / 100.0 else parsed
+                if (asQuintal <= 1000.0) {
+                    return String.format(Locale.US, "%.3f", asQuintal).trimEnd('0').trimEnd('.')
+                }
+            }
+        }
+    }
+
+    // Fallback for OCR engines that return a single combined text line.
+    return extractLabeledNumber(text, labels, allowLongIdentifier)
+}
+
 private fun extractLabeledNumber(text: String, labels: List<String>, allowLongIdentifier: Boolean): String? {
     val lines = text.replace('\r', '\n').lines().map { it.trim() }.filter { it.isNotBlank() }
     val normalizedLabels = labels.map(::normalizeText).filter { it.isNotBlank() }
@@ -557,7 +625,7 @@ private fun extractLabeledNumber(text: String, labels: List<String>, allowLongId
                 val context = normalizeText(lines[i] + " " + (lines.getOrNull(i + 1) ?: ""))
                 val parsed = number.replace(',', '.').toDoubleOrNull() ?: continue
                 if (parsed <= 0.0 || parsed > 1000000.0) continue
-                val asQuintal = if (Regex("\\bkg\\b|kilogram|kilogramme|kilo").containsMatchIn(context)) parsed / 100.0 else parsed
+                val asQuintal = if (parsed >= 1000.0 || Regex("\\bkg\\b|kilogram|kilogramme|kilo").containsMatchIn(context)) parsed / 100.0 else parsed
                 if (asQuintal > 1000.0) continue
                 return String.format(Locale.US, "%.3f", asQuintal).trimEnd('0').trimEnd('.')
             }
