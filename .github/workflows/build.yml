@@ -44,7 +44,7 @@ jobs:
           unzip -t 3173.zip
           mkdir -p project
           unzip -q 3173.zip -d project
-          SETTINGS="$(find project -type f \\( -name settings.gradle -o -name settings.gradle.kts \\) -print -quit)"
+          SETTINGS="$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
           if [ -z "$SETTINGS" ]; then
             echo "No settings.gradle(.kts) found inside 3173.zip"
             exit 1
