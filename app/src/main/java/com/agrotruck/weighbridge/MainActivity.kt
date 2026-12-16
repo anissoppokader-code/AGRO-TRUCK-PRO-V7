@@ -1,7 +1,6 @@
 package com.agrotruck.weighbridge
 
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -11,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -38,7 +38,9 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
+import java.text.Normalizer
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -88,6 +90,8 @@ private fun WeighbridgeScreen() {
     var showHistory by remember { mutableStateOf(false) }
     var speechTarget by remember { mutableStateOf("loaded") }
     var photoTarget by remember { mutableStateOf("receipt") }
+    var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingPhotoTarget by remember { mutableStateOf("receipt") }
     var exportKind by remember { mutableStateOf("csv") }
 
     val emptyQ = emptyText.toDecimalQ()
@@ -105,92 +109,66 @@ private fun WeighbridgeScreen() {
         }
     }
 
-    fun extractValue(text: String, labels: List<String>): String? {
-        // Conservative receipt parsing: never search the whole receipt for an arbitrary number.
-        // A number is accepted only on the labelled line or the immediately following OCR line.
-        val lines = text.replace('\r', '\n').lines().map { it.trim() }.filter { it.isNotBlank() }
-        val normalizedLabels = labels.map { normalizeText(it) }
-        val fieldLabels = listOf(
-            "poids vide", "poids a vide", "tare", "poids plein", "poids charge",
-            "poids total", "poids net", "n serie", "numero", "ticket", "montant",
-            "date", "nom du vehicule", "vehicule", "chauffeur", "conducteur",
-            "camion", "matricule", "immatriculation"
-        ).map { normalizeText(it) }
+    fun extractWeightValue(text: String, labels: List<String>): String? =
+        extractLabeledNumber(text, labels, allowLongIdentifier = false)
 
-        fun isIdentifierOrNonWeightLine(line: String): Boolean {
-            val n = normalizeText(line)
-            return listOf("n serie", "numero", "ticket", "no ", "montant", "date")
-                .any { n.contains(it) }
-        }
-
-        fun validWeight(raw: String, contextLine: String): String? {
-            val value = normalizeReceiptWeight(contextLine, raw).replace(',', '.')
-            val parsed = value.toDoubleOrNull() ?: return null
-            // Main unit is quintal. Reject implausible values rather than treating ticket IDs as weights.
-            if (parsed <= 0.0 || parsed > 1000.0) return null
-            return String.format(Locale.US, "%.3f", parsed).trimEnd('0').trimEnd('.')
-        }
-
-        for (i in lines.indices) {
-            val line = normalizeText(lines[i])
-            if (normalizedLabels.none { line.contains(it) }) continue
-            if (isIdentifierOrNonWeightLine(lines[i])) continue
-
-            findNumber(lines[i])?.let { number ->
-                validWeight(number, lines[i])?.let { return it }
-            }
-
-            // Only inspect the next OCR line. Do not walk forward into a serial/ticket field.
-            if (i + 1 < lines.size) {
-                val next = lines[i + 1]
-                val nextNorm = normalizeText(next)
-                if (fieldLabels.any { nextNorm.contains(it) } || isIdentifierOrNonWeightLine(next)) continue
-                findNumber(next)?.let { number ->
-                    // Keep the labelled line with the value so an explicit kg unit is not lost.
-                    validWeight(number, lines[i] + " " + next)?.let { return it }
-                }
-            }
-        }
-        // Deliberately no global fallback: a serial number elsewhere on the ticket is not a weight.
-        return null
-    }
+    fun extractSerialValue(text: String, labels: List<String>): String? =
+        extractLabeledNumber(text, labels, allowLongIdentifier = true)
 
     fun applyOcr(text: String, target: String) {
         receiptText = text
         var found = 0
         if (target == "receipt" || target == "all") {
-            val emptyCandidate = extractValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
-            val loadedCandidate = extractValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
+            val emptyCandidate = extractWeightValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
+            val loadedCandidate = extractWeightValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
             if (emptyCandidate != null) { emptyText = emptyCandidate; found++ }
             if (loadedCandidate != null && loadedCandidate != emptyCandidate) { loadedText = loadedCandidate; found++ }
-            extractIdentifierValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "N° ticket", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
-            extractTextValue(text, listOf("Nom", "Chauffeur", "Conducteur", "Driver", "السائق"))?.let { driver = it; found++ }
-            extractTextValue(text, listOf("Camion", "Matricule", "Immatriculation", "Truck", "الشاحنة"))?.let { truck = it; found++ }
+            extractSerialValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "N° ticket", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
+            extractTextValue(text, listOf("Chauffeur", "Conducteur", "Driver", "السائق"))?.let { driver = it; found++ }
+            extractTextValue(text, listOf("Nom du Véhicule", "Nom du Vehicule", "Véhicule", "Vehicule", "Camion", "Matricule", "Immatriculation", "Truck", "الشاحنة"))?.let { truck = it; found++ }
             extractTextValue(text, listOf("Produit", "Marchandise", "Nature", "الحمولة"))?.let { cargo = it; found++ }
         } else {
             when (target) {
                 "empty" -> {
-                    val v = extractValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
+                    val v = extractWeightValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
                     v?.let { emptyText = it.replace(',', '.'); found++ }
                 }
                 "loaded" -> {
-                    val v = extractValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
+                    val v = extractWeightValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
                     v?.let { loadedText = it.replace(',', '.'); found++ }
                 }
-                "serial" -> extractIdentifierValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
-                "truck" -> extractTextValue(text, listOf("Camion", "Matricule", "Immatriculation", "Truck"))?.let { truck = it; found++ }
-                "driver" -> extractTextValue(text, listOf("Nom", "Chauffeur", "Conducteur", "Driver"))?.let { driver = it; found++ }
+                "serial" -> extractSerialValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
+                "truck" -> extractTextValue(text, listOf("Nom du Véhicule", "Nom du Vehicule", "Véhicule", "Vehicule", "Camion", "Matricule", "Immatriculation", "Truck"))?.let { truck = it; found++ }
+                "driver" -> extractTextValue(text, listOf("Chauffeur", "Conducteur", "Driver"))?.let { driver = it; found++ }
                 "cargo" -> extractTextValue(text, listOf("Produit", "Marchandise", "Nature"))?.let { cargo = it; found++ }
             }
         }
         status = if (found > 0) {
-            "تم العثور على $found قيمة/بيان. الأوزان غير المؤكدة تُترك فارغة؛ راجع البون الأصلي قبل الاعتماد."
+            "تم العثور على $found قيمة/بيان. المحرك الحالي يقرأ النص المطبوع بالفرنسية؛ الأرقام اليدوية والعربية قد تحتاج إدخالاً يدوياً. راجع البون قبل الاعتماد."
         } else {
             "لم أجد قيمة مؤكدة للحقل المطلوب. لم أضع أي وزن افتراضي؛ أدخله يدوياً أو أعد تصوير البون."
         }
     }
 
+    fun clearOcrTarget(target: String) {
+        when (target) {
+            "all", "receipt" -> {
+                truck = ""; serial = ""; driver = ""; cargo = ""
+                emptyText = ""; loadedText = ""
+            }
+            "empty" -> emptyText = ""
+            "loaded" -> loadedText = ""
+            "serial" -> serial = ""
+            "truck" -> truck = ""
+            "driver" -> driver = ""
+            "cargo" -> cargo = ""
+        }
+    }
+
     fun processImage(uri: Uri, target: String) {
+        clearOcrTarget(target)
+        receiptText = ""
+        status = "جارٍ تحليل صورة البون… لن يتم اعتماد أي رقم غير مرتبط بتسمية واضحة."
         try {
             val image = InputImage.fromFilePath(context, uri)
             TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
@@ -204,12 +182,10 @@ private fun WeighbridgeScreen() {
     val pickReceipt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) processImage(uri, photoTarget)
     }
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap: Bitmap? ->
-        if (bitmap != null) {
-            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(InputImage.fromBitmap(bitmap, 0))
-                .addOnSuccessListener { applyOcr(it.text, photoTarget) }
-                .addOnFailureListener { status = "تعذرت قراءة الصورة. أعد التصوير بإضاءة أفضل." }
-        }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val uri = pendingPhotoUri
+        if (success && uri != null) processImage(uri, pendingPhotoTarget)
+        else status = "لم تكتمل عملية تصوير البون. حاول مجدداً."
     }
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
@@ -255,7 +231,15 @@ private fun WeighbridgeScreen() {
 
     fun scanField(target: String) {
         photoTarget = target
-        takePhoto.launch(null)
+        pendingPhotoTarget = target
+        try {
+            val imageFile = File(context.cacheDir, "weighbridge_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imageFile)
+            pendingPhotoUri = uri
+            takePhoto.launch(uri)
+        } catch (_: Exception) {
+            status = "تعذر تشغيل الكاميرا. استخدم الاستيراد من المعرض."
+        }
     }
 
     Scaffold(
@@ -307,7 +291,7 @@ private fun WeighbridgeScreen() {
             item { SectionTitle("قراءة البون تلقائياً") }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionButton("تصوير البون", Icons.Default.CameraAlt, Modifier.weight(1f)) { photoTarget = "all"; takePhoto.launch(null) }
+                    ActionButton("تصوير البون", Icons.Default.CameraAlt, Modifier.weight(1f)) { scanField("all") }
                     ActionButton("استيراد من المعرض", Icons.Default.Image, Modifier.weight(1f)) { photoTarget = "all"; pickReceipt.launch("image/*") }
                 }
             }
@@ -354,8 +338,8 @@ private fun WeighbridgeScreen() {
             item {
                 Button(
                     onClick = {
-                        if (truck.isBlank() || emptyText.isBlank() || loadedText.isBlank() || netQ < 0) {
-                            status = "أكمل رقم الشاحنة والوزنين، وتأكد أن المحمل أكبر من الفارغ."
+                        if (truck.isBlank() || emptyText.isBlank() || loadedText.isBlank() || emptyQ <= 0.0 || loadedQ <= 0.0 || netQ <= 0.0) {
+                            status = "أكمل رقم الشاحنة وأدخل وزنين صحيحين أكبر من الصفر، ويجب أن يكون المحمل أكبر من الفارغ."
                         } else {
                             val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                             val rec = WeighRecord(
@@ -526,51 +510,58 @@ private fun WeighbridgeScreen() {
     Divider()
 }
 
-private fun normalizeText(s: String): String = s.lowercase(Locale.ROOT)
-    .replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
-    .replace("é", "e").replace("è", "e").replace("ê", "e").replace("à", "a")
-    .replace("°", " ").replace(":", " ").replace("-", " ")
-    .replace(Regex("\\s+"), " ").trim()
+private fun normalizeText(s: String): String {
+    val decomposed = Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+    return decomposed.replace(Regex("\\p{Mn}+"), "")
+        .replace("œ", "oe").replace("°", " ").replace("№", " ")
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+}
 
 private fun normalizeDigits(s: String): String {
     val map = mapOf('٠' to '0','١' to '1','٢' to '2','٣' to '3','٤' to '4','٥' to '5','٦' to '6','٧' to '7','٨' to '8','٩' to '9',
         '۰' to '0','۱' to '1','۲' to '2','۳' to '3','۴' to '4','۵' to '5','۶' to '6','۷' to '7','۸' to '8','۹' to '9')
     return s.map { map[it] ?: it }.joinToString("").replace('٫', '.').replace(',', '.')
 }
+
 private fun findNumber(s: String): String? {
     val normalized = normalizeDigits(s)
-    val pattern = Regex("(?:[0-9]{1,3}(?:[ \\u00A0][0-9]{3})+|[0-9]{1,8})(?:\\.[0-9]{1,3})?")
-    return pattern.find(normalized)?.value?.replace(" ", "")?.replace("\\u00A0", "")
+    val pattern = Regex("(?<![A-Za-z])(?:[0-9]{1,3}(?:[ \\u00A0][0-9]{3})+|[0-9]{1,8})(?:[.,][0-9]{1,3})?(?![0-9])")
+    return pattern.find(normalized)?.value?.replace(" ", "")?.replace("\u00A0", "")
 }
 
-private fun normalizeReceiptWeight(line: String, number: String): String {
-    val n = number.replace(',', '.').toDoubleOrNull() ?: return number
-    val normalized = normalizeText(line)
-    // Convert only when the receipt explicitly labels the value in kilograms.
-    return if (Regex("\\bkg\\b|kilogram|kilogramme|kilo").containsMatchIn(normalized)) {
-        String.format(Locale.US, "%.2f", n / 100.0)
-    } else number
-}
-
-
-private fun extractIdentifierValue(text: String, labels: List<String>): String? {
-    // Ticket/serial identifiers are not weights: preserve long digit strings and never
-    // pass them through the weight plausibility limit (1,000 quintals).
+private fun extractLabeledNumber(text: String, labels: List<String>, allowLongIdentifier: Boolean): String? {
     val lines = text.replace('\r', '\n').lines().map { it.trim() }.filter { it.isNotBlank() }
+    val normalizedLabels = labels.map(::normalizeText).filter { it.isNotBlank() }
+    val allLabels = listOf(
+        "poids vide", "poids a vide", "tare", "poids plein", "poids charge", "poids total", "poids net",
+        "n serie", "numero", "ticket", "montant", "date", "nom du vehicule", "vehicule", "chauffeur",
+        "conducteur", "camion", "matricule", "immatriculation", "الوزن الفارغ", "الوزن المحمل", "رقم الوصل"
+    ).map(::normalizeText)
+
     for (i in lines.indices) {
-        val normalized = normalizeText(lines[i])
-        if (labels.none { normalized.contains(normalizeText(it)) }) continue
-        val sameLine = lines[i].substringAfter(':', "").trim()
-        if (sameLine.isNotBlank()) {
-            val candidate = findNumber(sameLine) ?: sameLine
-            if (candidate.isNotBlank()) return candidate
+        val normalizedLine = normalizeText(lines[i])
+        val matchedLabel = normalizedLabels.firstOrNull { normalizedLine.contains(it) } ?: continue
+        val afterLabel = normalizedLine.substringAfter(matchedLabel, "").trim()
+        val candidates = buildList {
+            if (afterLabel.isNotBlank()) add(lines[i].substringAfter(':', "").trim().ifBlank { lines[i] })
+            else add(lines[i])
+            if (i + 1 < lines.size && allLabels.none { normalizeText(lines[i + 1]).contains(it) }) add(lines[i + 1])
         }
-        if (i + 1 < lines.size) {
-            val next = lines[i + 1]
-            if (next.length <= 60) {
-                val candidate = findNumber(next) ?: next
-                if (candidate.isNotBlank()) return candidate
+        for (candidate in candidates) {
+            val number = findNumber(candidate) ?: continue
+            val digits = normalizeDigits(number).filter { it.isDigit() }
+            if (!allowLongIdentifier && digits.length > 7) continue
+            if (allowLongIdentifier && digits.length > 12) continue
+            if (!allowLongIdentifier) {
+                val context = normalizeText(lines[i] + " " + (lines.getOrNull(i + 1) ?: ""))
+                val parsed = number.replace(',', '.').toDoubleOrNull() ?: continue
+                if (parsed <= 0.0 || parsed > 1000000.0) continue
+                val asQuintal = if (Regex("\\bkg\\b|kilogram|kilogramme|kilo").containsMatchIn(context)) parsed / 100.0 else parsed
+                if (asQuintal > 1000.0) continue
+                return String.format(Locale.US, "%.3f", asQuintal).trimEnd('0').trimEnd('.')
             }
+            return number
         }
     }
     return null
@@ -578,13 +569,23 @@ private fun extractIdentifierValue(text: String, labels: List<String>): String? 
 
 private fun extractTextValue(text: String, labels: List<String>): String? {
     val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+    val normalizedLabels = labels.map(::normalizeText).sortedByDescending { it.length }
+    val stopLabels = listOf(
+        "date", "nom du vehicule", "vehicule", "camion", "matricule", "immatriculation", "chauffeur",
+        "conducteur", "driver", "poids vide", "poids plein", "poids net", "poids total", "n serie", "numero", "montant"
+    ).map(::normalizeText)
     for (i in lines.indices) {
-        val line = normalizeText(lines[i])
-        if (labels.any { line.contains(normalizeText(it)) }) {
-            val after = lines[i].substringAfter(':', "").trim()
-            if (after.length >= 2 && findNumber(after) == null) return after
-            if (i + 1 < lines.size && lines[i + 1].length in 2..50 && findNumber(lines[i + 1]) == null) return lines[i + 1]
+        val normalized = normalizeText(lines[i])
+        val label = normalizedLabels.firstOrNull { normalized.contains(it) } ?: continue
+        val afterColon = lines[i].substringAfter(':', "").trim()
+        if (afterColon.isNotBlank() && findNumber(afterColon) == null) return afterColon.take(60)
+        if (i + 1 < lines.size) {
+            val next = lines[i + 1]
+            val nextNorm = normalizeText(next)
+            if (next.length in 2..60 && findNumber(next) == null && stopLabels.none { nextNorm.contains(it) }) return next
         }
+        // Never use a generic "Nom" label: it can match "Nom du Véhicule" and mislabel the driver.
+        if (label == "nom") continue
     }
     return null
 }
