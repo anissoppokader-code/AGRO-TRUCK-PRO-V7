@@ -5,6 +5,7 @@ on:
   push:
     branches: [ main ]
     paths:
+      - '3174.zip'
       - '3173.zip'
       - '.github/workflows/build.yml'
 
@@ -25,7 +26,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Pin packages explicitly: do not request the removed legacy "tools" package.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -36,17 +36,28 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Extract Android project from 3173.zip
+      - name: Extract Android project from latest uploaded archive
         shell: bash
         run: |
           set -euo pipefail
-          test -f 3173.zip || { echo "3173.zip not found in repository root"; exit 1; }
-          unzip -t 3173.zip
+          ARCHIVE=""
+          for candidate in 3174.zip 3173.zip; do
+            if [ -f "$candidate" ]; then
+              ARCHIVE="$candidate"
+              break
+            fi
+          done
+          if [ -z "$ARCHIVE" ]; then
+            echo "Neither 3174.zip nor 3173.zip was found in the repository root."
+            exit 1
+          fi
+          echo "Building from $ARCHIVE"
+          unzip -t "$ARCHIVE"
           mkdir -p project
-          unzip -q 3173.zip -d project
+          unzip -q "$ARCHIVE" -d project
           SETTINGS="$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
           if [ -z "$SETTINGS" ]; then
-            echo "No settings.gradle(.kts) found inside 3173.zip"
+            echo "No settings.gradle(.kts) found inside $ARCHIVE"
             exit 1
           fi
           PROJECT_DIR="$(dirname "$SETTINGS")"
@@ -60,6 +71,7 @@ jobs:
       - name: Build debug APK
         shell: bash
         run: |
+          set -euo pipefail
           cd "$PROJECT_DIR"
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
@@ -69,9 +81,14 @@ jobs:
           fi
 
       - name: Verify APK
+        shell: bash
         run: |
+          set -euo pipefail
           APK="$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' -print -quit)"
-          test -n "$APK"
+          if [ -z "$APK" ]; then
+            echo "APK output was not generated."
+            exit 1
+          fi
           mkdir -p output
           cp "$APK" output/AGRO-TRUCK-PRO-V7-debug.apk
           ls -lh output/AGRO-TRUCK-PRO-V7-debug.apk
