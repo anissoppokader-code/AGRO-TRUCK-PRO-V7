@@ -106,31 +106,52 @@ private fun WeighbridgeScreen() {
     }
 
     fun extractValue(text: String, labels: List<String>): String? {
+        // Conservative receipt parsing: never search the whole receipt for an arbitrary number.
+        // A number is accepted only on the labelled line or the immediately following OCR line.
         val lines = text.replace('\r', '\n').lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalizedLabels = labels.map { normalizeText(it) }
+        val fieldLabels = listOf(
+            "poids vide", "poids a vide", "tare", "poids plein", "poids charge",
+            "poids total", "poids net", "n serie", "numero", "ticket", "montant",
+            "date", "nom du vehicule", "vehicule", "chauffeur", "conducteur",
+            "camion", "matricule", "immatriculation"
+        ).map { normalizeText(it) }
+
+        fun isIdentifierOrNonWeightLine(line: String): Boolean {
+            val n = normalizeText(line)
+            return listOf("n serie", "numero", "ticket", "no ", "montant", "date")
+                .any { n.contains(it) }
+        }
+
+        fun validWeight(raw: String, contextLine: String): String? {
+            val value = normalizeReceiptWeight(contextLine, raw).replace(',', '.')
+            val parsed = value.toDoubleOrNull() ?: return null
+            // Main unit is quintal. Reject implausible values rather than treating ticket IDs as weights.
+            if (parsed <= 0.0 || parsed > 1000.0) return null
+            return String.format(Locale.US, "%.3f", parsed).trimEnd('0').trimEnd('.')
+        }
+
         for (i in lines.indices) {
             val line = normalizeText(lines[i])
-            if (normalizedLabels.any { line.contains(it) }) {
-                val sameLine = findNumber(lines[i])
-                if (sameLine != null) return normalizeReceiptWeight(lines[i], sameLine)
-                for (j in i + 1 until minOf(lines.size, i + 4)) {
-                    val nextLabel = normalizedLabels.any { normalizeText(lines[j]).contains(it) }
-                    if (nextLabel) break
-                    val n = findNumber(lines[j])
-                    if (n != null) return normalizeReceiptWeight(lines[i] + " " + lines[j], n)
+            if (normalizedLabels.none { line.contains(it) }) continue
+            if (isIdentifierOrNonWeightLine(lines[i])) continue
+
+            findNumber(lines[i])?.let { number ->
+                validWeight(number, lines[i])?.let { return it }
+            }
+
+            // Only inspect the next OCR line. Do not walk forward into a serial/ticket field.
+            if (i + 1 < lines.size) {
+                val next = lines[i + 1]
+                val nextNorm = normalizeText(next)
+                if (fieldLabels.any { nextNorm.contains(it) } || isIdentifierOrNonWeightLine(next)) continue
+                findNumber(next)?.let { number ->
+                    // Keep the labelled line with the value so an explicit kg unit is not lost.
+                    validWeight(number, lines[i] + " " + next)?.let { return it }
                 }
             }
         }
-        // Fallback for receipts where OCR combines label and value with unusual spacing.
-        val all = normalizeText(text)
-        for (label in normalizedLabels) {
-            val idx = all.indexOf(label)
-            if (idx >= 0) {
-                val tail = all.substring((idx + label.length).coerceAtMost(all.length))
-                val n = findNumber(tail)
-                if (n != null) return n.replace(',', '.')
-            }
-        }
+        // Deliberately no global fallback: a serial number elsewhere on the ticket is not a weight.
         return null
     }
 
@@ -138,9 +159,11 @@ private fun WeighbridgeScreen() {
         receiptText = text
         var found = 0
         if (target == "receipt" || target == "all") {
-            extractValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))?.let { emptyText = it; found++ }
-            extractValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))?.let { loadedText = it; found++ }
-            extractValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "N° ticket", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
+            val emptyCandidate = extractValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
+            val loadedCandidate = extractValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
+            if (emptyCandidate != null) { emptyText = emptyCandidate; found++ }
+            if (loadedCandidate != null && loadedCandidate != emptyCandidate) { loadedText = loadedCandidate; found++ }
+            extractIdentifierValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "N° ticket", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
             extractTextValue(text, listOf("Nom", "Chauffeur", "Conducteur", "Driver", "السائق"))?.let { driver = it; found++ }
             extractTextValue(text, listOf("Camion", "Matricule", "Immatriculation", "Truck", "الشاحنة"))?.let { truck = it; found++ }
             extractTextValue(text, listOf("Produit", "Marchandise", "Nature", "الحمولة"))?.let { cargo = it; found++ }
@@ -148,22 +171,20 @@ private fun WeighbridgeScreen() {
             when (target) {
                 "empty" -> {
                     val v = extractValue(text, listOf("Poids vide", "Poids à vide", "Tare", "الوزن الفارغ", "فارغة"))
-                        ?: findNumber(text)
                     v?.let { emptyText = it.replace(',', '.'); found++ }
                 }
                 "loaded" -> {
                     val v = extractValue(text, listOf("Poids plein", "Poids chargé", "Poids total", "Gross weight", "الوزن المحمل", "محملة"))
-                        ?: findNumber(text)
                     v?.let { loadedText = it.replace(',', '.'); found++ }
                 }
-                "serial" -> extractValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
+                "serial" -> extractIdentifierValue(text, listOf("N° Série", "No Série", "N Serie", "Numero", "Ticket", "رقم الوصل"))?.let { serial = it; found++ }
                 "truck" -> extractTextValue(text, listOf("Camion", "Matricule", "Immatriculation", "Truck"))?.let { truck = it; found++ }
                 "driver" -> extractTextValue(text, listOf("Nom", "Chauffeur", "Conducteur", "Driver"))?.let { driver = it; found++ }
                 "cargo" -> extractTextValue(text, listOf("Produit", "Marchandise", "Nature"))?.let { cargo = it; found++ }
             }
         }
         status = if (found > 0) {
-            "تم العثور على $found قيمة/بيان. راجع الأرقام والوحدات قبل الاعتماد."
+            "تم العثور على $found قيمة/بيان. الأوزان غير المؤكدة تُترك فارغة؛ راجع البون الأصلي قبل الاعتماد."
         } else {
             "لم أجد قيمة مؤكدة للحقل المطلوب. لم أضع أي وزن افتراضي؛ أدخله يدوياً أو أعد تصوير البون."
         }
@@ -529,6 +550,30 @@ private fun normalizeReceiptWeight(line: String, number: String): String {
     return if (Regex("\\bkg\\b|kilogram|kilogramme|kilo").containsMatchIn(normalized)) {
         String.format(Locale.US, "%.2f", n / 100.0)
     } else number
+}
+
+
+private fun extractIdentifierValue(text: String, labels: List<String>): String? {
+    // Ticket/serial identifiers are not weights: preserve long digit strings and never
+    // pass them through the weight plausibility limit (1,000 quintals).
+    val lines = text.replace('\r', '\n').lines().map { it.trim() }.filter { it.isNotBlank() }
+    for (i in lines.indices) {
+        val normalized = normalizeText(lines[i])
+        if (labels.none { normalized.contains(normalizeText(it)) }) continue
+        val sameLine = lines[i].substringAfter(':', "").trim()
+        if (sameLine.isNotBlank()) {
+            val candidate = findNumber(sameLine) ?: sameLine
+            if (candidate.isNotBlank()) return candidate
+        }
+        if (i + 1 < lines.size) {
+            val next = lines[i + 1]
+            if (next.length <= 60) {
+                val candidate = findNumber(next) ?: next
+                if (candidate.isNotBlank()) return candidate
+            }
+        }
+    }
+    return null
 }
 
 private fun extractTextValue(text: String, labels: List<String>): String? {
