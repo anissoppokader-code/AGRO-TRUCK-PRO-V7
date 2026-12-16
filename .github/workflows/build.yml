@@ -1,10 +1,11 @@
-name: AGRO TRUCK PRO Unified APK
+name: AGRO TRUCK PRO Unified APK Builder
+
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
     paths:
-      - 'AGRO-TRUCK-PRO-UNIFIED-V8-FIXED.zip'
+      - '3172.zip'
       - '.github/workflows/build.yml'
 
 permissions:
@@ -24,37 +25,67 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 35
+      # Do not use android-actions/setup-android here: it tries to install
+      # the obsolete "tools" package and fails with "Failed to find package 'tools'".
+      - name: Install Android SDK packages
         shell: bash
         run: |
-          set +o pipefail
-          yes | sdkmanager --licenses
-          set -o pipefail
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "Android SDK root is not configured on this runner."
+            exit 1
+          fi
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ] && command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager was not found under $SDK_ROOT"
+            exit 1
+          fi
+          echo "SDK root: $SDK_ROOT"
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify and extract uploaded project
+      - name: Extract uploaded project archive
         shell: bash
         run: |
-          test -f AGRO-TRUCK-PRO-UNIFIED-V8-FIXED.zip
-          unzip -t AGRO-TRUCK-PRO-UNIFIED-V8-FIXED.zip
+          set -euo pipefail
           mkdir -p build-input
-          unzip -q AGRO-TRUCK-PRO-UNIFIED-V8-FIXED.zip -d build-input
-          SETTINGS=$(find build-input -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+          if [ -f "3172.zip" ]; then
+            unzip -t "3172.zip"
+            unzip -q "3172.zip" -d build-input
+            SEARCH_ROOT="build-input"
+          elif [ -f "AGRO-TRUCK-PRO-UNIFIED-V8-SDK-FIXED.zip" ]; then
+            unzip -t "AGRO-TRUCK-PRO-UNIFIED-V8-SDK-FIXED.zip"
+            unzip -q "AGRO-TRUCK-PRO-UNIFIED-V8-SDK-FIXED.zip" -d build-input
+            SEARCH_ROOT="build-input"
+          else
+            SEARCH_ROOT="."
+          fi
+
+          SETTINGS="$(find "$SEARCH_ROOT" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: لم يتم العثور على settings.gradle أو settings.gradle.kts داخل AGRO-TRUCK-PRO-UNIFIED-V8-FIXED.zip"
+            echo "ERROR: No settings.gradle(.kts) found. Ensure the project ZIP is uploaded to the repository root."
             exit 1
           fi
-          PROJECT_DIR=$(dirname "$SETTINGS")
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: app/build.gradle(.kts) not found in $PROJECT_DIR"
+            exit 1
+          fi
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          test -f "$PROJECT_DIR/app/build.gradle" -o -f "$PROJECT_DIR/app/build.gradle.kts"
+          echo "Building project in: $PROJECT_DIR"
 
       - name: Build debug APK
         shell: bash
@@ -62,18 +93,10 @@ jobs:
           cd "$PROJECT_DIR"
           gradle --no-daemon :app:assembleDebug --stacktrace --console=plain
 
-      - name: Find APK
-        shell: bash
-        run: |
-          mkdir -p output
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' -print -quit)
-          test -n "$APK"
-          cp "$APK" output/AGRO-TRUCK-PRO-UNIFIED-debug.apk
-
-      - name: Upload APK
+      - name: Verify and upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AGRO-TRUCK-PRO-UNIFIED-debug-apk
-          path: output/AGRO-TRUCK-PRO-UNIFIED-debug.apk
+          path: build-input/**/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
