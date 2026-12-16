@@ -1,88 +1,85 @@
-package com.agrotruck.fleet
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Bundle
-import android.location.Location
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
-import android.speech.*
-import android.graphics.Bitmap
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.viewinterop.AndroidView
-import android.webkit.WebView
-import org.json.*
-import java.util.UUID
-import java.io.File
-import kotlinx.coroutines.delay
-class MainActivity:ComponentActivity(){
- private var message by mutableStateOf("")
- private var refresh by mutableIntStateOf(0)
- private var speechTarget:((String)->Unit)?=null
- private var recognizer:SpeechRecognizer?=null
- private var photoTrip=""
- private val speech=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){r->val s=r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull();if(s!=null)speechTarget?.invoke(s) else message="لم يتم التعرف على الصوت"}
- private val camera=registerForActivityResult(ActivityResultContracts.TakePicturePreview()){b->if(b!=null){val f=File(filesDir,UUID.randomUUID().toString()+".jpg");f.outputStream().use{b.compress(Bitmap.CompressFormat.JPEG,95,it)};savePhoto(f)}}
- private val gallery=registerForActivityResult(ActivityResultContracts.GetContent()){u->if(u!=null)try{val f=File(filesDir,UUID.randomUUID().toString()+".jpg");contentResolver.openInputStream(u)!!.use{a->f.outputStream().use{a.copyTo(it)}};savePhoto(f)}catch(e:Exception){message="تعذر استيراد الصورة"}}
- private fun savePhoto(f:File){Store.add(this,"photos",JSONObject().put("trip",photoTrip).put("file",f.name).put("time",System.currentTimeMillis()));refresh++;message="تم حفظ الصورة"}
- private val permissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){message="تم تحديث الأذونات؛ أعد الضغط على الزر"}
- private fun voice(target:(String)->Unit){speechTarget=target;val i=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ar-DZ");try{speech.launch(i)}catch(e:Exception){message="خدمة الصوت غير متاحة"}}
- private fun localVoice(target:(String)->Unit){if(android.os.Build.VERSION.SDK_INT<31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){message="محرك النظام المحلي غير متاح؛ جرّب تنزيل العربية في إعدادات خدمات الصوت";return};if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO));return};try{recognizer?.destroy();recognizer=SpeechRecognizer.createOnDeviceSpeechRecognizer(this);recognizer!!.setRecognitionListener(object:RecognitionListener{override fun onReadyForSpeech(p:Bundle?){message="تحدث الآن"};override fun onBeginningOfSpeech(){};override fun onRmsChanged(v:Float){};override fun onBufferReceived(b:ByteArray?){};override fun onEndOfSpeech(){};override fun onError(e:Int){message="الصوت المحلي: خطأ $e؛ تحقق من تنزيل نموذج العربية"};override fun onResults(b:Bundle?){b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(target)};override fun onPartialResults(b:Bundle?){};override fun onEvent(e:Int,b:Bundle?){} });recognizer!!.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ar").putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true))}catch(e:Exception){message="تعذر تشغيل الصوت المحلي"}}
- private fun requestManagerLocation(done:(Location?)->Unit){
-  if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION).let { if(android.os.Build.VERSION.SDK_INT>=33) it + Manifest.permission.POST_NOTIFICATIONS else it });done(null);return}
-  try{LocationServices.getFusedLocationProviderClient(this).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,null).addOnSuccessListener{done(it)}.addOnFailureListener{message="تعذر تحديد موقع هاتف المدير: ${it.localizedMessage}";done(null)}}catch(e:SecurityException){message="يجب السماح بالوصول إلى الموقع";done(null)}
- }
- private fun openGoogleDrivingRoute(origin:Location,destination:Location){
-  val url="https://www.google.com/maps/dir/?api=1&origin=${origin.latitude},${origin.longitude}&destination=${destination.latitude},${destination.longitude}&travelmode=driving"
-  try{startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}catch(e:Exception){message="تعذر فتح Google Maps"}
- }
- override fun onDestroy(){recognizer?.destroy();super.onDestroy()}
- @Composable fun Field(label:String,v:String,change:(String)->Unit){OutlinedTextField(v,change,label={Text(label)},modifier=Modifier.fillMaxWidth());Row{TextButton(onClick={voice(change)}){Text("🎙 صوت")};TextButton(onClick={localVoice(change)}){Text("صوت محلي")}}}
- @Composable fun Action(label:String,click:()->Unit){ElevatedButton(onClick=click,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),elevation=ButtonDefaults.elevatedButtonElevation(defaultElevation=8.dp),colors=ButtonDefaults.elevatedButtonColors(containerColor=Color(0xFF145C43),contentColor=Color.White)){Text(label)}}
- @Composable fun CloudPanel(tick:Int){
- var email by remember{mutableStateOf("")};var password by remember{mutableStateOf("")};var busy by remember{mutableStateOf(false)};var notice by remember{mutableStateOf("")}
- val connected=remember(tick,notice){Cloud.signedIn()};val status=remember(tick,notice){Cloud.status}
- Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){
- Text("☁ المزامنة السحابية • $status")
- if(!connected){OutlinedTextField(email,{email=it},label={Text("البريد الإلكتروني")},singleLine=true,modifier=Modifier.fillMaxWidth());OutlinedTextField(password,{password=it},label={Text("كلمة المرور")},singleLine=true,visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth());Button(enabled=!busy&&email.isNotBlank()&&password.isNotBlank(),onClick={busy=true;Cloud.login(email,password){notice=it;busy=false;password="";refresh++}}){Text("تسجيل الدخول")}}
- else {TextButton(onClick={Cloud.flush(this@MainActivity);notice="تم طلب المزامنة"}){Text("مزامنة الآن")};var confirm by remember{mutableStateOf(false)};TextButton(onClick={confirm=true}){Text("رفع السجلات المحلية القديمة")};if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("رفع البيانات القديمة")},text={Text("قد تستبدل السجلات السحابية ذات المعرف نفسه. استخدم هذا الخيار على الهاتف الأصلي فقط.")},confirmButton={TextButton(onClick={confirm=false;Cloud.uploadExisting(this@MainActivity)}){Text("رفع")}},dismissButton={TextButton(onClick={confirm=false}){Text("إلغاء")}});TextButton(onClick={stopService(Intent(this@MainActivity,TrackingService::class.java));Cloud.logout();notice="تم تسجيل الخروج"}){Text("خروج من السحابة")}}
- if(notice.isNotBlank())Text(notice)
- }}
- }
- override fun onCreate(b:Bundle?){super.onCreate(b);Store.migrate(this);Cloud.init(this);setContent{MaterialTheme(colorScheme=lightColorScheme(primary=Color(0xFF145C43))){CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl){
- var mode by remember{mutableStateOf(getSharedPreferences("mode",0).getString("role","monitor")?:"monitor")};var tab by remember{mutableStateOf("الرحلات")};var truck by remember{mutableStateOf("")};var driver by remember{mutableStateOf("")};var phone by remember{mutableStateOf("")};var plate by remember{mutableStateOf("")};var start by remember{mutableStateOf("")};var end by remember{mutableStateOf("")};var name by remember{mutableStateOf("")};val stops=remember{mutableStateListOf<String>()};var selected by remember{mutableStateOf("")};var detail by remember{mutableStateOf("")};var tick by remember{mutableIntStateOf(0)};var managerLocation by remember{mutableStateOf<Location?>(null)};LaunchedEffect(Unit){while(true){delay(2000);tick++}}
- val trucks=remember(refresh,tick){Store.list(Store.read(this@MainActivity,"trucks"))};val trips=remember(refresh,tick){Store.list(Store.read(this@MainActivity,"trips"))};val points=remember(tick,refresh){Store.list(Store.read(this@MainActivity,"points_v5")).sortedBy{it.optLong("time")}};val photos=remember(refresh,tick){Store.list(Store.read(this@MainActivity,"photos"))}
- Column(Modifier.fillMaxSize().background(Color(0xFFEAF4EE)).then(if(tab == "الميزان") Modifier else Modifier.verticalScroll(rememberScrollState())).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
- Card(colors=CardDefaults.cardColors(containerColor=Color(0xFF145C43)),elevation=CardDefaults.cardElevation(8.dp),modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(20.dp)){Text("🚚 AGRO TRUCK PRO",style=MaterialTheme.typography.headlineMedium,color=Color.White);Text("FLEET & TRIPS TRACKER • V7 PRECISION LIVE",color=Color.White)}}
- CloudPanel(tick);Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){Text("وضع الجهاز: "+if(mode=="driver") "السائق • إرسال" else "المدير • مراقبة فقط");Row{TextButton(onClick={stopService(Intent(this@MainActivity,TrackingService::class.java));mode="monitor";getSharedPreferences("mode",0).edit().putString("role",mode).apply()}){Text("المراقبة")};TextButton(onClick={mode="driver";getSharedPreferences("mode",0).edit().putString("role",mode).apply()}){Text("السائق")}}}};Action("🔐 خزنة كلمات المرور"){startActivity(Intent().setClassName(this@MainActivity,"com.agrotruck.password.MainActivity"))};Row{listOf("الشاحنات","الرحلات","التتبع","الميزان").forEach{t->TextButton(onClick={tab=t}){Text(t)}}};if(message.isNotBlank())Text(message)
- when(tab){"الشاحنات"->{Field("اسم الشاحنة",truck){truck=it};Field("رقم التسجيل",plate){plate=it};Field("السائق",driver){driver=it};Field("الهاتف",phone){phone=it};Action("＋ حفظ الشاحنة"){if(truck.isBlank()||plate.isBlank()||driver.isBlank())message="أكمل بيانات الشاحنة" else {Store.add(this@MainActivity,"trucks",JSONObject().put("id",UUID.randomUUID().toString()).put("name",truck).put("plate",plate).put("driver",driver).put("phone",phone));refresh++;truck="";plate="";driver="";phone=""}};trucks.forEach{t->Text("🚚 ${t.optString("name")} | ${t.optString("plate")} | ${t.optString("driver")} | ${t.optString("phone")}")}}
- "الرحلات"->{Text("اختر الشاحنة");trucks.forEach{t->Row{RadioButton(selected==t.optString("id"),{selected=t.optString("id")});Text(t.optString("name"))}};Field("اسم الرحلة",name){name=it};Field("نقطة الانطلاق",start){start=it};stops.forEachIndexed{i,s->Field("نقطة توقف ${i+1}",s){if(i<stops.size)stops[i]=it};TextButton(onClick={stops.removeAt(i)}){Text("حذف التوقف")}};Action("＋ إضافة توقف"){stops.add("")};Field("نقطة الوصول النهائية",end){end=it};Action("حفظ الرحلة"){if(selected.isBlank()||start.isBlank()||end.isBlank()||name.isBlank()||stops.any{it.isBlank()})message="أكمل جميع الحقول" else {Store.add(this@MainActivity,"trips",JSONObject().put("id",UUID.randomUUID().toString()).put("truck",selected).put("name",name).put("start",start).put("end",end).put("stops",JSONArray(stops.toList())).put("status","جاهزة"));refresh++;name="";start="";end="";stops.clear();message="تم حفظ الرحلة"}}}
- "التتبع"->{trips.forEach{t->val id=t.optString("id");Action("${t.optString("name")} — ${t.optString("status")}"){detail=id}};val t=trips.firstOrNull{it.optString("id")==detail};if(t!=null){Text("${t.optString("start")} ← ${t.optString("end")}");val a=t.optJSONArray("stops")?:JSONArray();for(i in 0 until a.length())Text("توقف ${i+1}: ${a.optString(i)}");if(mode=="driver") {Action("▶ بدء إرسال موقع السائق"){if(!Cloud.signedIn()){message="سجل الدخول أولاً"}else if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION).let { if(android.os.Build.VERSION.SDK_INT>=33) it + Manifest.permission.POST_NOTIFICATIONS else it })}else if(getSharedPreferences("gps_status",0).getString("activeTrip","")?.let{it.isNotBlank()&&it!=detail}==true)message="أنه الرحلة النشطة أولاً" else if(getSharedPreferences("gps_status",0).getString("activeTrip","")==detail){message="التتبع يعمل بالفعل"} else {startForegroundService(Intent(this@MainActivity,TrackingService::class.java).putExtra("trip",detail));Store.update(this@MainActivity,"trips",detail){it.put("status","نشطة").put("started",System.currentTimeMillis())};refresh++}};Action("إيقاف إرسال الموقع"){stopService(Intent(this@MainActivity,TrackingService::class.java))};Action("■ إنهاء الرحلة"){if(getSharedPreferences("gps_status",0).getString("activeTrip","")==detail){stopService(Intent(this@MainActivity,TrackingService::class.java));Store.update(this@MainActivity,"trips",detail){it.put("status","منتهية").put("ended",System.currentTimeMillis())};refresh++}}};Action("📷 تصوير"){photoTrip=detail;try{camera.launch(null)}catch(e:Exception){message="الكاميرا غير متاحة"}};Action("استيراد صورة"){photoTrip=detail;gallery.launch("image/*")};Text("الصور: ${photos.count{it.optString("trip")==detail}}")
- val p=points.filter{it.optString("trip")==detail}.sortedBy{it.optLong("time")};Text("إحداثيات مسجلة: ${p.size}");val routeMeters= p.zipWithNext().sumOf{(a,b)->val d=FloatArray(1);Location.distanceBetween(a.optDouble("lat"),a.optDouble("lon"),b.optDouble("lat"),b.optDouble("lon"),d);d[0].toDouble()};if(p.size>1)Text("المسافة المقطوعة حسب نقاط GPS: ${String.format(java.util.Locale.US,"%.2f",routeMeters/1000.0)} كم");if(mode=="driver")Text(getSharedPreferences("gps_status",0).getString("state","لم يبدأ التتبع")?:"");val live=Store.list(Store.read(this@MainActivity,"live_v5")).firstOrNull{it.optString("id")==detail};val liveFixTime=live?.let{it.optLong("locationTime",it.optLong("time"))}?:0L;val age=System.currentTimeMillis()-liveFixTime;Text(if(live==null) "لا يوجد موقع حديث للسائق" else if(age>45000) "آخر موقع معروف • لا يوجد تحديث حديث" else live.optString("state"));if(live!=null)Text("آخر تحديث للسائق: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(live.optLong("time"))));FleetMap(p,managerLocation);Text("🚚 الأخضر: مسار السائق • السماوي: الربط المباشر بين الهاتفين • © Esri / imagery providers");p.lastOrNull()?.let{l->
- val driverLoc=Location("driver").apply{latitude=l.optDouble("lat");longitude=l.optDouble("lon")}
- Text("موقع السائق: ${l.optDouble("lat")}, ${l.optDouble("lon")} • ${l.optDouble("speed").toInt()} كم/س • دقة ${l.optDouble("accuracy",0.0).toInt()} م")
- Text(if(System.currentTimeMillis()-l.optLong("locationTime",l.optLong("time"))>45000L) "تنبيه: موقع السائق المعروض قديم، وليس بثاً مباشراً حالياً." else "إشارة السائق حديثة • يتم استقبال تحديثات الرحلة.")
- Action("فتح موقع الشاحنة في Google Maps"){try{startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.google.com/maps/@${l.optDouble("lat")},${l.optDouble("lon")},16z/data=!3m1!1e3")))}catch(e:Exception){message="تعذر فتح الخريطة"}}
- if(mode=="monitor"){
-  Action(if(managerLocation==null) "تحديد موقعي على هاتف المدير" else "تحديث موقعي على هاتف المدير"){requestManagerLocation{loc->if(loc!=null){managerLocation=loc;message="تم تحديد موقع هاتف المدير بدقة ${loc.accuracy.toInt()} متر"};refresh++}}
-  if(managerLocation!=null){val direct=FloatArray(1);Location.distanceBetween(managerLocation!!.latitude,managerLocation!!.longitude,driverLoc.latitude,driverLoc.longitude,direct);Text("المسافة المباشرة بين الهاتفين: ${String.format(java.util.Locale.US,"%.2f",direct[0]/1000.0)} كم");Text("موقع المدير: ${managerLocation!!.latitude}, ${managerLocation!!.longitude}");Action("رسم مسار القيادة بين الهاتفين في Google Maps"){openGoogleDrivingRoute(managerLocation!!,driverLoc)}}
-  else Text("حدد موقع هاتف المدير لاحتساب المسافة وفتح مسار القيادة إلى هاتف السائق.")
- }
- };p.takeLast(10).forEach{l->Text("${l.optDouble("lat")}, ${l.optDouble("lon")}")}}}
- "الميزان" -> { WeighbridgeScreen() }
- }
- if(tab != "الميزان") Text("المزامنة تشمل الشاحنات والرحلات وإحداثيات GPS؛ الصور محلية فقط.")
- }}}}}
-}
+name: AGRO TRUCK PRO V7 - Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '3173.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Pin packages explicitly: do not request the removed legacy "tools" package.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract Android project from 3173.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f 3173.zip || { echo "3173.zip not found in repository root"; exit 1; }
+          unzip -t 3173.zip
+          mkdir -p project
+          unzip -q 3173.zip -d project
+          SETTINGS="$(find project -type f \\( -name settings.gradle -o -name settings.gradle.kts \\) -print -quit)"
+          if [ -z "$SETTINGS" ]; then
+            echo "No settings.gradle(.kts) found inside 3173.zip"
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "app/build.gradle(.kts) not found in $PROJECT_DIR"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon :app:assembleDebug --stacktrace --console=plain
+          else
+            gradle --no-daemon :app:assembleDebug --stacktrace --console=plain
+          fi
+
+      - name: Verify APK
+        run: |
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          mkdir -p output
+          cp "$APK" output/AGRO-TRUCK-PRO-V7-debug.apk
+          ls -lh output/AGRO-TRUCK-PRO-V7-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AGRO-TRUCK-PRO-V7-debug-apk
+          path: output/AGRO-TRUCK-PRO-V7-debug.apk
+          if-no-files-found: error
+          retention-days: 30
