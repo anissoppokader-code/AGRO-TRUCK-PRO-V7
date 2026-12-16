@@ -1,0 +1,327 @@
+package com.agrotruck.weighbridge
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.speech.RecognizerIntent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val Forest = Color(0xFF145C43)
+private val Pale = Color(0xFFEAF5EF)
+private val Orange = Color(0xFFE88925)
+private data class WeighRecord(val date: String, val truck: String, val emptyQ: Double, val loadedQ: Double, val netQ: Double, val receipt: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = Forest, secondary = Orange, background = Pale)) { WeighbridgeScreen() } }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WeighbridgeScreen() {
+    val context = LocalContext.current
+    var truck by remember { mutableStateOf("") }
+    var serial by remember { mutableStateOf("") }
+    var driver by remember { mutableStateOf("") }
+    var cargo by remember { mutableStateOf("") }
+    var emptyText by remember { mutableStateOf("") }
+    var loadedText by remember { mutableStateOf("") }
+    var receiptText by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("جاهز لإدخال بيانات البون") }
+    var records by remember { mutableStateOf(loadRecords(context)) }
+    var showHistory by remember { mutableStateOf(false) }
+
+    val emptyQ = emptyText.toDecimalQ()
+    val loadedQ = loadedText.toDecimalQ()
+    val netQ = (loadedQ - emptyQ).coerceAtLeast(0.0)
+
+    fun applyOcr(text: String) {
+        receiptText = text
+        val normalized = text.replace(',', '.').replace('٫', '.')
+        fun findWeight(vararg labels: String): String? {
+            for (label in labels) {
+                val regex = Regex("(?i)${Regex.escape(label)}\\s*[:：\\-]?\\s*([0-9]{1,7}(?:[.,][0-9]{1,3})?)")
+                val m = regex.find(normalized)
+                if (m != null) return m.groupValues[1].replace(',', '.')
+            }
+            return null
+        }
+        findWeight("Poids vide", "الوزن الفارغ", "فارغة")?.let { emptyText = it }
+        findWeight("Poids plein", "Poids total", "الوزن المحمل", "محملة")?.let { loadedText = it }
+        findWeight("N° Série", "Numero", "رقم الوصل")?.let { serial = it }
+        status = "تم استخراج النص؛ راجع الخانات وعدّلها قبل الاعتماد"
+    }
+
+    val pickReceipt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                val image = InputImage.fromFilePath(context, uri)
+                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
+                    .addOnSuccessListener { applyOcr(it.text) }
+                    .addOnFailureListener { status = "تعذر قراءة الصورة؛ أدخل البيانات يدوياً" }
+            } catch (_: Exception) { status = "تعذر فتح الصورة" }
+        }
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap: Bitmap? ->
+        if (bitmap != null) {
+            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { applyOcr(it.text) }
+                .addOnFailureListener { status = "تعذر قراءة الصورة؛ أدخل البيانات يدوياً" }
+        }
+    }
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            val number = parseSpokenWeight(spoken)
+            if (number != null) loadedText = number
+            else status = "لم أتعرف على الوزن بدقة؛ راجع الإدخال الصوتي أو أدخله يدوياً"
+        }
+    }
+
+    fun startSpeech() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-DZ")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "قل الوزن بالقنطار، مثال: ثلاثمائة وخمسون فاصلة خمسون")
+        }
+        try { speech.launch(intent) } catch (_: Exception) { status = "الإدخال الصوتي غير متاح على هذا الهاتف" }
+    }
+
+    Scaffold(containerColor = Pale, topBar = {
+        TopAppBar(title = { Column {
+            Text("AGRO TRUCK PRO", fontWeight = FontWeight.Black, color = Color.White, fontSize = 20.sp)
+            Text("نظام الموازين الذكي للشاحنات", color = Color.White.copy(alpha = .9f), fontSize = 12.sp)
+        } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest), actions = {
+            IconButton(onClick = { showHistory = !showHistory }) { Icon(Icons.Default.History, contentDescription = "الأرشيف", tint = Color.White) }
+        })
+    }) { padding ->
+        LazyColumn(modifier = Modifier.padding(padding).fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+            item {
+                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Forest)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("🚚  ⚖️  🚛", fontSize = 42.sp)
+                        Text("ميزان الشاحنات والحمولات", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("القنطار وحدة أساسية • الكيلوغرام للأجزاء", color = Color.White.copy(alpha = .85f), fontSize = 12.sp)
+                    }
+                }
+            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172A25)), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("الوزن الصافي الحالي", color = Color.White.copy(alpha = .8f))
+                        Text("${netQ.fmt()} قنطار", color = Color(0xFF8CF0B7), fontSize = 30.sp, fontWeight = FontWeight.Black)
+                        Text("${(netQ * 100).fmt()} كغ", color = Color.White, fontSize = 18.sp)
+                    }
+                }
+            }
+            item { SectionTitle("بيانات الشاحنة") }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field("رقم الشاحنة", truck, { truck = it }, Modifier.weight(1f))
+                Field("الرقم التسلسلي", serial, { serial = it }, Modifier.weight(1f))
+            } }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field("اسم السائق", driver, { driver = it }, Modifier.weight(1f))
+                Field("نوع الحمولة", cargo, { cargo = it }, Modifier.weight(1f))
+            } }
+            item { SectionTitle("إدخال البون والبيانات") }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("تصوير البون", Icons.Default.CameraAlt, Modifier.weight(1f)) { takePhoto.launch(null) }
+                ActionButton("استيراد صورة", Icons.Default.Image, Modifier.weight(1f)) { pickReceipt.launch("image/*") }
+            } }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("إدخال صوتي", Icons.Default.Mic, Modifier.weight(1f), Orange) { startSpeech() }
+                ActionButton("مسح الخانات", Icons.Default.Refresh, Modifier.weight(1f), Color(0xFF52665E)) {
+                    emptyText = ""; loadedText = ""; receiptText = ""; status = "تم تفريغ خانات الوزن"
+                }
+            } }
+            item { Text(status, color = Forest, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
+            item { SectionTitle("الأوزان — القنطار") }
+            item { WeightInput("وزن الشاحنة فارغة", emptyText, { emptyText = it }) }
+            item { WeightInput("وزن الشاحنة محملة", loadedText, { loadedText = it }) }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                        Text("النتيجة المحسوبة آلياً", color = Forest, fontWeight = FontWeight.Bold)
+                        SummaryRow("الوزن الفارغ", emptyQ)
+                        SummaryRow("الوزن المحمل", loadedQ)
+                        Divider(Modifier.padding(vertical = 6.dp))
+                        SummaryRow("الوزن الصافي", netQ, true)
+                        Text("بالدارجة: ${numberInDzWords(netQ)} قنطار", color = Forest, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            }
+            item { SectionTitle("جدول تحويل الموازين") }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                    Column(Modifier.padding(12.dp)) {
+                        TableHeader()
+                        ConversionRow("فارغة", emptyQ)
+                        ConversionRow("محملة", loadedQ)
+                        ConversionRow("صافي الحمولة", netQ)
+                    }
+                }
+            }
+            item {
+                Button(onClick = {
+                    if (truck.isBlank() || emptyText.isBlank() || loadedText.isBlank() || loadedQ < emptyQ) {
+                        status = "أدخل رقم الشاحنة والوزنين، وتأكد أن المحمل أكبر من الفارغ"
+                    } else {
+                        val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale("ar", "DZ")).format(Date())
+                        val rec = WeighRecord(date, truck, emptyQ, loadedQ, netQ, receiptText)
+                        records = listOf(rec) + records
+                        saveRecords(context, records)
+                        status = "تم حفظ واعتماد سجل الوزن على هذا الهاتف"
+                    }
+                }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Forest), shape = RoundedCornerShape(14.dp)) {
+                    Icon(Icons.Default.Save, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("اعتماد الوزن وحفظه")
+                }
+            }
+            if (showHistory) {
+                item { SectionTitle("أرشيف الموازين المحفوظة") }
+                items(records) { record ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text("الشاحنة ${record.truck} • ${record.date}", fontWeight = FontWeight.Bold, color = Forest)
+                            Text("فارغة ${record.emptyQ.fmt()} ق • محملة ${record.loadedQ.fmt()} ق • صافي ${record.netQ.fmt()} ق", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            if (receiptText.isNotBlank()) item {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E9))) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("النص المستخرج من البون — للمراجعة", fontWeight = FontWeight.Bold, color = Forest)
+                        Text(receiptText.take(2500), fontSize = 11.sp)
+                    }
+                }
+            }
+            item { Text("تنبيه: نتائج OCR اقتراح أولي وليست اعتماداً رسمياً. راجع الأرقام والوصل الأصلي قبل الحفظ أو الطباعة.", color = Color(0xFF80521B), fontSize = 11.sp, modifier = Modifier.padding(bottom = 12.dp)) }
+        }
+    }
+}
+
+@Composable private fun SectionTitle(text: String) { Text(text, color = Forest, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp)) }
+@Composable private fun Field(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier) {
+    OutlinedTextField(value, onValue, modifier = modifier, label = { Text(label, fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(12.dp))
+}
+@Composable private fun WeightInput(label: String, value: String, onValue: (String) -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text(label, color = Forest, fontWeight = FontWeight.Bold)
+            OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth(), singleLine = true, textStyle = androidx.compose.ui.text.TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), placeholder = { Text("مثال: 350.50") }, suffix = { Text("قنطار") })
+            Text(if (value.toDecimalQ() > 0) "${(value.toDecimalQ() * 100).fmt()} كغ • ${numberInDzWords(value.toDecimalQ())} قنطار" else "أدخل الوزن بالقنطار، مثال: 350.50", color = Color.Gray, fontSize = 11.sp)
+        }
+    }
+}
+@Composable private fun ActionButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, color: Color = Forest, onClick: () -> Unit) {
+    Button(onClick = onClick, modifier = modifier.heightIn(min = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = color), contentPadding = PaddingValues(8.dp), shape = RoundedCornerShape(13.dp)) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text(label, fontSize = 12.sp)
+    }
+}
+@Composable private fun SummaryRow(label: String, q: Double, highlight: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = if (highlight) Forest else Color.DarkGray, fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal)
+        Text("${q.fmt()} ق • ${(q * 100).fmt()} كغ", color = if (highlight) Forest else Color.Black, fontWeight = FontWeight.Bold)
+    }
+}
+@Composable private fun TableHeader() { Row(Modifier.fillMaxWidth().background(Forest).padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text("البيان", color = Color.White); Text("قنطار", color = Color.White); Text("كيلوغرام", color = Color.White) } }
+@Composable private fun ConversionRow(label: String, q: Double) { Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, fontSize = 12.sp); Text(q.fmt(), fontWeight = FontWeight.Bold); Text((q * 100).fmt(), fontWeight = FontWeight.Bold) }; Divider() }
+
+private fun parseSpokenWeight(raw: String): String? {
+    val digitMap = mapOf('٠' to '0', '١' to '1', '٢' to '2', '٣' to '3', '٤' to '4', '٥' to '5', '٦' to '6', '٧' to '7', '٨' to '8', '٩' to '9', '۰' to '0', '۱' to '1', '۲' to '2', '۳' to '3', '۴' to '4', '۵' to '5', '۶' to '6', '۷' to '7', '۸' to '8', '۹' to '9')
+    val normalized = raw.map { digitMap[it] ?: it }.joinToString("").replace('٫', '.').replace(',', '.')
+    Regex("[0-9]+(?:\\.[0-9]+)?").find(normalized)?.let { return it.value }
+    val words = normalized.lowercase(Locale.ROOT).replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+        .replace("كيلوغرام", "كيلو").replace("كيلوجرام", "كيلو").split(Regex("\\s+"))
+        .filter { it.isNotBlank() && it !in setOf("قنطار", "قناطير", "كيلو", "كيلوغرام", "من", "و") }
+    if (words.isEmpty()) return null
+    val decimalAt = words.indexOfFirst { it in setOf("فاصلة", "ونص", "ونصف") }
+    val wholeWords = if (decimalAt >= 0) words.take(decimalAt) else words
+    val fractionWords = if (decimalAt >= 0) words.drop(decimalAt + 1) else emptyList()
+    val small = mapOf("صفر" to 0, "واحد" to 1, "واحدة" to 1, "زوج" to 2, "اثنين" to 2, "ثنين" to 2, "ثلاثة" to 3, "ثلاث" to 3, "ربعة" to 4, "اربعة" to 4, "خمسة" to 5, "خمس" to 5, "ستة" to 6, "ست" to 6, "سبعة" to 7, "سبع" to 7, "ثمانية" to 8, "ثمان" to 8, "تسعة" to 9, "تسع" to 9)
+    val teens = mapOf("عشرة" to 10, "عشر" to 10, "حداش" to 11, "احداش" to 11, "طناش" to 12, "اثناش" to 12, "ثلطاش" to 13, "ثلاثتاش" to 13, "ربعتاش" to 14, "خمستاش" to 15, "ستاش" to 16, "سبعتاش" to 17, "ثمانتاش" to 18, "تسعتاش" to 19)
+    val tens = mapOf("عشرين" to 20, "ثلاثين" to 30, "ربعين" to 40, "اربعين" to 40, "خمسين" to 50, "ستين" to 60, "سبعين" to 70, "ثمانين" to 80, "تسعين" to 90)
+    val hundreds = mapOf("مية" to 100, "مئة" to 100, "ميه" to 100, "ميتين" to 200, "ثلاثمية" to 300, "ربعمية" to 400, "اربعمية" to 400, "خمسمية" to 500, "ستمية" to 600, "سبعمية" to 700, "ثمانمية" to 800, "تسعمية" to 900)
+    fun parsePart(part: List<String>): Int? {
+        if (part.isEmpty()) return 0
+        var total = 0
+        var current = 0
+        for (w in part) {
+            when {
+                w in small -> current += small[w]!!
+                w in teens -> current += teens[w]!!
+                w in tens -> current += tens[w]!!
+                w in hundreds -> current += hundreds[w]!!
+                w == "الف" || w == "ألف" -> { total += maxOf(1, current) * 1000; current = 0 }
+                else -> return null
+            }
+        }
+        return total + current
+    }
+    val whole = parsePart(wholeWords) ?: return null
+    if (decimalAt < 0) return whole.toString()
+    val fraction = parsePart(fractionWords) ?: return null
+    if (fraction !in 0..99) return null
+    return String.format(Locale.US, "%d.%02d", whole, fraction)
+}
+
+private fun String.toDecimalQ(): Double = replace(',', '.').toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+private fun Double.fmt(): String = if (this % 1.0 == 0.0) String.format(Locale.US, "%.0f", this) else String.format(Locale.US, "%.2f", this)
+
+private fun numberInDzWords(value: Double): String {
+    val whole = value.toInt().coerceAtLeast(0)
+    val kg = ((value - whole) * 100).toInt().coerceIn(0, 99)
+    val wholeWords = intWords(whole)
+    return if (kg == 0) wholeWords else "$wholeWords و ${intWords(kg)} كيلو"
+}
+private fun intWords(n: Int): String {
+    val ones = listOf("صفر", "واحد", "زوج", "ثلاثة", "ربعة", "خمسة", "ستة", "سبعة", "ثمانية", "تسعة")
+    val teens = listOf("عشرة", "حداش", "طناش", "ثلطاش", "ربعتاش", "خمستاش", "ستاش", "سبعتاش", "ثمانتاش", "تسعتاش")
+    val tens = listOf("", "", "عشرين", "ثلاثين", "ربعين", "خمسين", "ستين", "سبعين", "ثمانين", "تسعين")
+    if (n < 10) return ones[n]
+    if (n < 20) return teens[n - 10]
+    if (n < 100) { val u = n % 10; return if (u == 0) tens[n / 10] else "${ones[u]} و ${tens[n / 10]}" }
+    if (n < 1000) { val h = n / 100; val rest = n % 100; val hw = when (h) { 1 -> "مية"; 2 -> "ميتين"; else -> "${ones[h]} مية" }; return if (rest == 0) hw else "$hw و ${intWords(rest)}" }
+    if (n < 10000) { val th = n / 1000; val rest = n % 1000; val tw = when (th) { 1 -> "ألف"; 2 -> "ألفين"; else -> "${ones[th]} آلاف" }; return if (rest == 0) tw else "$tw و ${intWords(rest)}" }
+    return n.toString()
+}
+private fun loadRecords(context: android.content.Context): List<WeighRecord> = try {
+    val raw = context.getSharedPreferences("weighbridge", 0).getString("records", "[]") ?: "[]"
+    val a = JSONArray(raw); (0 until a.length()).map { val o = a.getJSONObject(it); WeighRecord(o.optString("date"), o.optString("truck"), o.optDouble("empty"), o.optDouble("loaded"), o.optDouble("net"), o.optString("receipt")) }
+} catch (_: Exception) { emptyList() }
+private fun saveRecords(context: android.content.Context, records: List<WeighRecord>) {
+    val a = JSONArray(); records.take(300).forEach { r -> a.put(JSONObject().put("date", r.date).put("truck", r.truck).put("empty", r.emptyQ).put("loaded", r.loadedQ).put("net", r.netQ).put("receipt", r.receipt)) }
+    context.getSharedPreferences("weighbridge", 0).edit().putString("records", a.toString()).apply()
+}
