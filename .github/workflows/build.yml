@@ -1,102 +1,48 @@
-name: AGRO TRUCK PRO V7 - Android APK
-
+name: AGRO TRUCK PRO V10 APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
-    paths:
-      - '3174.zip'
-      - '3173.zip'
-      - '.github/workflows/build.yml'
-
+    branches: [main]
+    paths: ['AGRO-TRUCK-PRO-V10.zip', '.github/workflows/build.yml']
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - name: Verify and extract V10 only
+        run: |
+          set -euo pipefail
+          unzip -t AGRO-TRUCK-PRO-V10.zip
+          mkdir -p "$RUNNER_TEMP/agro-v10"
+          unzip -q AGRO-TRUCK-PRO-V10.zip -d "$RUNNER_TEMP/agro-v10"
+          cd "$RUNNER_TEMP/agro-v10"
+          for f in settings.gradle.kts app/build.gradle.kts app/src/main/AndroidManifest.xml app/src/main/java/com/agrotruck/fleet/WeighbridgeModule.kt; do
+            test -s "$f" || { echo "Missing $f"; exit 1; }
+          done
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Extract Android project from latest uploaded archive
-        shell: bash
+          cache-disabled: true
+      - name: Install SDK
         run: |
-          set -euo pipefail
-          ARCHIVE=""
-          for candidate in 3174.zip 3173.zip; do
-            if [ -f "$candidate" ]; then
-              ARCHIVE="$candidate"
-              break
-            fi
-          done
-          if [ -z "$ARCHIVE" ]; then
-            echo "Neither 3174.zip nor 3173.zip was found in the repository root."
-            exit 1
-          fi
-          echo "Building from $ARCHIVE"
-          unzip -t "$ARCHIVE"
-          mkdir -p project
-          unzip -q "$ARCHIVE" -d project
-          SETTINGS="$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-          if [ -z "$SETTINGS" ]; then
-            echo "No settings.gradle(.kts) found inside $ARCHIVE"
-            exit 1
-          fi
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "app/build.gradle(.kts) not found in $PROJECT_DIR"
-            exit 1
-          fi
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project directory: $PROJECT_DIR"
-
-      - name: Build debug APK
-        shell: bash
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0' platform-tools
+      - name: Build APK
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew --no-daemon :app:assembleDebug --stacktrace --console=plain
-          else
-            gradle --no-daemon :app:assembleDebug --stacktrace --console=plain
-          fi
-
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' -print -quit)"
-          if [ -z "$APK" ]; then
-            echo "APK output was not generated."
-            exit 1
-          fi
-          mkdir -p output
-          cp "$APK" output/AGRO-TRUCK-PRO-V7-debug.apk
-          ls -lh output/AGRO-TRUCK-PRO-V7-debug.apk
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+          cd "$RUNNER_TEMP/agro-v10"
+          gradle --no-daemon :app:assembleDebug --stacktrace --console=plain
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/output/AGRO-TRUCK-PRO-V10.apk"
+      - uses: actions/upload-artifact@v4
         with:
-          name: AGRO-TRUCK-PRO-V7-debug-apk
-          path: output/AGRO-TRUCK-PRO-V7-debug.apk
+          name: AGRO-TRUCK-PRO-V10-APK
+          path: output/AGRO-TRUCK-PRO-V10.apk
           if-no-files-found: error
-          retention-days: 30
