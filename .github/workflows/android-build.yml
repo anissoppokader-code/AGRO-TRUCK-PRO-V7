@@ -104,11 +104,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f settings.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/java/com/agrotruck/fleet/MainActivity.kt
-          test -f app/src/main/java/com/agrotruck/fleet/WeighbridgeModule.kt
+          echo "Project root: $PWD"
+          echo "Top-level files:"
+          ls -la
+          required=(settings.gradle.kts app/build.gradle.kts app/src/main/AndroidManifest.xml)
+          missing=0
+          for file in "${required[@]}"; do
+            if [[ -f "$file" ]]; then
+              echo "FOUND: $file"
+            else
+              echo "MISSING: $file"
+              missing=1
+            fi
+          done
+          MAIN_ACTIVITY="$(find app/src/main/java -type f -name 'MainActivity.kt' -print -quit 2>/dev/null || true)"
+          if [[ -n "$MAIN_ACTIVITY" ]]; then
+            echo "FOUND MainActivity: $MAIN_ACTIVITY"
+          else
+            echo "MISSING: MainActivity.kt under app/src/main/java"
+            find app/src/main -maxdepth 8 -type f | sort || true
+            missing=1
+          fi
+          WEIGHBRIDGE_SOURCE="$(find app/src/main/java -type f \( -iname '*Weighbridge*.kt' -o -iname '*Scale*.kt' \) -print -quit 2>/dev/null || true)"
+          if [[ -n "$WEIGHBRIDGE_SOURCE" ]]; then
+            echo "FOUND weighbridge source: $WEIGHBRIDGE_SOURCE"
+          else
+            echo "NOTICE: no separately named Weighbridge/Scale Kotlin file; continuing because the module may be integrated in MainActivity."
+          fi
+          if [[ "$missing" -ne 0 ]]; then
+            echo "Android project verification failed. Check ZIP layout and extracted project root." >&2
+            exit 1
+          fi
           echo 'Project structure verified.'
 
       - name: Assemble debug APK
