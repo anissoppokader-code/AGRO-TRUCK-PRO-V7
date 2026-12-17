@@ -1,0 +1,131 @@
+name: AGRO TRUCK PRO V7 - Unified Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '*.zip'
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agro-truck-pro-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install project from uploaded ZIP (if present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, zipfile, tempfile, shutil
+          from pathlib import Path
+          workspace = Path(os.environ['GITHUB_WORKSPACE'])
+          candidates = [p for p in workspace.glob('*.zip') if p.is_file()]
+          if not candidates:
+              print('No project ZIP found; using files already committed at repository root.')
+              raise SystemExit(0)
+          archive = max(candidates, key=lambda p: p.stat().st_mtime)
+          print(f'Using project archive: {archive.name}')
+          with zipfile.ZipFile(archive) as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f'Corrupt ZIP member: {bad}')
+              names = zf.namelist()
+              for name in names:
+                  target = Path(name)
+                  if target.is_absolute() or '..' in target.parts:
+                      raise SystemExit(f'Unsafe ZIP path: {name}')
+              temp = Path(tempfile.mkdtemp(prefix='agro-project-'))
+              zf.extractall(temp)
+          roots = [p.parent for p in temp.rglob('settings.gradle.kts') if (p.parent / 'app' / 'build.gradle.kts').is_file()]
+          if not roots:
+              raise SystemExit('Could not find settings.gradle.kts and app/build.gradle.kts inside uploaded ZIP.')
+          project = roots[0]
+          print(f'Project root detected: {project}')
+          for item in project.iterdir():
+              dest = workspace / item.name
+              if item.name == '.git' or item.name == '.github':
+                  continue
+              if dest.is_dir():
+                  shutil.rmtree(dest)
+              elif dest.exists():
+                  dest.unlink()
+              if item.is_dir():
+                  shutil.copytree(item, dest)
+              else:
+                  shutil.copy2(item, dest)
+          shutil.rmtree(temp, ignore_errors=True)
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -perm -u+x | sort | tail -n 1)"
+          fi
+          if [[ -z "${SDKMANAGER:-}" || ! -x "$SDKMANAGER" ]]; then
+            echo 'Android sdkmanager was not found on the GitHub runner.' >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Verify Android project files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f settings.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/java/com/agrotruck/fleet/MainActivity.kt
+          test -f app/src/main/java/com/agrotruck/fleet/WeighbridgeModule.kt
+          echo 'Project structure verified.'
+
+      - name: Assemble debug APK
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify APK output
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK='app/build/outputs/apk/debug/app-debug.apk'
+          test -s "$APK"
+          ls -lh "$APK"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AGRO-TRUCK-PRO-V7-debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
